@@ -627,8 +627,11 @@ void tl_tick(void)
 }
 
 // Neustart, nachdem die Quittung (T_ACK) gesendet ist
+// Bei bestehender Verbindung vorher T_Disconnect senden (wie die sblib): Calimero/ETS warten nach
+// A_Restart, bis das Geraet die Verbindung abbaut.
 static void lib_restart(void)
 {
+    if (connected) send_obj_value(T_DISCONNECT);
     while(tx_nextsend!=tx_nextwrite);   // Sendepuffer leer (gesendet oder 4 Versuche)
     while(fb_state!=0);
     AUXR1|=0x08;                        // Software Reset
