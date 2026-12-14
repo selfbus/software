@@ -61,6 +61,8 @@ unsigned char logicstate;	// Zustand der Verknüpfungen pro Ausgang
 __bit delay_toggle;			// um nur jedes 2. Mal die delay routine auszuführen
 __bit portchanged;
 unsigned char rm_send;		// die von der main zu sendenden Rückmeldungen
+__code unsigned char __at (0x1C00+PSRING) psring[64];	// Ringspeicher im Flash (userram)
+unsigned char ps_pos, ps_seq;	// Ringspeicher fuer Portzustaende: Position und Folgenummer des neuesten Eintrags
 
 #ifdef zeroswitch
  unsigned char portausgabe_on;
@@ -108,6 +110,7 @@ void write_value_req(unsigned char objno) 				// Ausgänge schalten gemäß EIS 1 P
                 blockstart=(eeprom[BLOCKACT+1]>>4)&0x03;	// Verhalten bei Beginn der Sperrung
                 blockend=(eeprom[BLOCKACT+1]>>6)&0x03;		// Verhalten bei Ende der Sperrung
             }
+            if ((unsigned char)(zfout-1)>7) return;	// Zusatzfunktion keinem Ausgang zugeordnet
             zftyp=((eeprom[FUNCTYP])>>((objno-8)*2)) & 0x03;	// Typ der Zusatzfunktion
             zf_bitpattern=0x01<<(zfout-1);
 
@@ -131,8 +134,8 @@ void write_value_req(unsigned char objno) 				// Ausgänge schalten gemäß EIS 1 P
                 {	// Ende der Sperrung
                 	if((blocked & zf_bitpattern)!=0) {	// nur wenn Sperre aktiv war
 						blocked=blocked&(0xFF-zf_bitpattern);
-						if (blockend==0x01) portbuffer=portbuffer&(0xFF-zf_bitpattern);	// Bei Ende der Sperrung ausschalten
-						if (blockend==0x02) portbuffer=portbuffer|zf_bitpattern;		// Bei Ende der Sperrung einschalten
+						if (blockend==0x01) relais(zfout-1,0);	// Bei Ende der Sperrung ausschalten
+						if (blockend==0x02) relais(zfout-1,1);		// Bei Ende der Sperrung einschalten
                 	}
                 }
 
@@ -141,8 +144,8 @@ void write_value_req(unsigned char objno) 				// Ausgänge schalten gemäß EIS 1 P
                 {	// Beginn der Sperrung
                 	if((blocked & zf_bitpattern)==0) {	// nur wenn Sperre inaktiv war
 						blocked=blocked|zf_bitpattern;
-						if (blockstart==0x01) portbuffer=portbuffer&(0xFF-zf_bitpattern);	// Bei Beginn der Sperrung ausschalten
-						if (blockstart==0x02) portbuffer=portbuffer|zf_bitpattern;		// Bei Beginn der Sperrung einschalten
+						if (blockstart==0x01) relais(zfout-1,0);	// Bei Beginn der Sperrung ausschalten
+						if (blockstart==0x02) relais(zfout-1,1);		// Bei Beginn der Sperrung einschalten
 						timercnt[zfout-1]=0;//delrec[(zfout-1)*4]=0;	// ggf. Eintrag für Schaltverzögerung löschen
                 	}
                 }
@@ -214,11 +217,6 @@ void object_schalten(unsigned char objno, __bit objstate)	// Schaltet einen Ausg
 
 
 
-	off_disable=((eeprom[OFFDISABLE]>>objno)&0x01);	// nur ausschalten wenn AUS-Tete nicht ignoriert werden soll
-	if ((!objstate && !off_disable) || objstate) {
-		write_obj_value(objno,objstate);		// Objektwert speichern
-		//objflags=read_objflags(objno);			// Objekt Flags lesen
-
 		zfno=0;
 		logicfunc=0;
 		if((eeprom[FUNCASS]&0x0F)==(objno+1)) zfno=1;
@@ -228,6 +226,13 @@ void object_schalten(unsigned char objno, __bit objstate)	// Schaltet einen Ausg
 		if(zfno) {
 			if(((eeprom[FUNCTYP]>>((zfno-1)*2))&0x03)==0x00) logicfunc=((eeprom[LOGICTYP]>>((zfno-1)*2))&0x03);
 		}
+	// UND mit Rueckfuehrung: solange das Verknuepfungsobjekt 0 ist, wird das Schaltobjekt auf 0 zurueckgesetzt
+	if(logicfunc==3 && ((logicstate>>objno)&0x01)==0x00) objstate=0;
+	off_disable=((eeprom[OFFDISABLE]>>objno)&0x01);	// nur ausschalten wenn AUS-Tete nicht ignoriert werden soll
+	if ((!objstate && !off_disable) || objstate) {
+		write_obj_value(objno,objstate);		// Objektwert speichern
+		//objflags=read_objflags(objno);			// Objekt Flags lesen
+
 
 		if(((0x01<<objno) & blocked)==0 && (read_objflags(objno)&0x14)==0x14) {	// Objekt ist nicht gesperrt und Kommunikation zulässig (Bit 2 = communication enable) und Schreiben zulässig (Bit 4 = write enable)
 			delay_base=eeprom[(((objno+1)>>1)+DELAYTAB)];
@@ -241,8 +246,8 @@ void object_schalten(unsigned char objno, __bit objstate)	// Schaltet einen Ausg
 			{
 				delay_onoff=eeprom[objno+0xE2];
 				if(delay_onoff==0x00 || ((eeprom[0xEA]>>objno)&0x01)==0x01) {		// sofort ausschalten
-					if (((eeprom[RELMODE]>>objno)&0x01)==0x00) portbuffer=portbuffer&~(0x01<<objno);	// Schliesserbetrieb
-					else portbuffer=portbuffer|(0x01<<objno);						// Öffnerbetrieb
+					relais(objno,0);	// sofort ausschalten
+
 				}
 				else delay_state=0x01;				// verzögert ausschalten
 			}
@@ -259,8 +264,8 @@ void object_schalten(unsigned char objno, __bit objstate)	// Schaltet einen Ausg
 						delay_state=0x80;
 						delay_onoff=eeprom[objno+0xE2];
 					}
-					if (((eeprom[RELMODE]>>objno)&0x01)==0x00) portbuffer=portbuffer|(0x01<<objno);	// sofort einschalten (Schliesserbetrieb)
-					else portbuffer=portbuffer&~(0x01<<objno);					// sofort einschalten (Öffnerbetrieb)
+					relais(objno,1);	// sofort einschalten
+
 				}
 				else delay_state=0x11;				// verzögert einschalten
 			}
@@ -304,12 +309,7 @@ void delay_timer(void)	// zählt alle 65ms die Variable Timer hoch und prüft Queu
 					portchanged=1;
 					port_pattern=0x01<<objno;
 					if(timerbase[objno]&0x10) { //if(delay_state==0x81) {	// einschalten
-						if (((eeprom[RELMODE]>>objno)&0x01)==0x00) {
-							portbuffer=portbuffer|port_pattern;		// Einschalten (Schliesserbetrieb)
-						}
-						else {
-							portbuffer=portbuffer&~port_pattern;	// Einschalten (Öffnerbetrieb)
-						}
+						relais(objno,1);
 						timercnt[objno]=0;
 						delay_zeit=eeprom[0xEA];
 						delay_zeit=((delay_zeit>>objno)&0x01);
@@ -325,12 +325,7 @@ void delay_timer(void)	// zählt alle 65ms die Variable Timer hoch und prüft Queu
 						}
 					}
 					else {	// ausschalten
-						if (((eeprom[RELMODE]>>objno)&0x01)==0x00) {
-							portbuffer=portbuffer&~port_pattern;		// Ausschalten (Schliesserbetrieb)
-						}
-						else {
-							portbuffer=portbuffer|port_pattern;			// Ausschalten (Öffnerbetrieb)
-						}
+						relais(objno,0);
 						timercnt[objno]=0;
 					}
 			}
@@ -398,14 +393,17 @@ ledport;
 	#endif
 		//if (interrupted==1) Tasten=Tval;  // wenn unterbrochen wurde verwerfen wir die Taste
 			//Tasten = Tval; // ##############  <----- Hier wird Handbetätigung quasi mit ausgeschaltet !! #########################
+#ifdef MAX_PORTS_8	// beim out4 wird die Taste oben ueber P0_5 gelesen
 		if (!Taste){
   		Tasten= bitmask_1[n];
 	  	}
+#endif
 		if ((Tasten&bitmask_1[n])!= (Tval&bitmask_1[n]))  {
-			portbuffer=oldportbuffer;
+
 		  	ledport=(Tasten&~Tval)& bitmask_1[n]; // ledport ist hier die Hilfsvariable für steigende Flanke
 		  	if (ledport){
 		  		portbuffer^=ledport; // bei gedrückter Taste toggeln
+		  		out_state^=ledport;	// Objektwert mitfuehren
 		  		portchanged=1;
 		  	}
 		  	Tval|=(Tasten & bitmask_1[n]);			//neue Taste sichern
@@ -600,6 +598,7 @@ void port_schalten(void)		// Schaltet die Ports mit PWM, DUTY ist Pulsverhältnis
 #endif
 }
 
+#if defined(SPIBISTAB) || defined(IO_BISTAB)	// nur fuer bistabile Relais
 unsigned int sort_output(unsigned char portbuffer){
    unsigned char diff;
    unsigned int result;
@@ -724,7 +723,7 @@ unsigned int sort_output(unsigned char portbuffer){
  #else
    // A2
    if (diff & 0x01){
-	   if(portbuffer & 0x02){
+	   if(portbuffer & 0x01){
 	      result|=0x0004;
 	   }
 	   else{
@@ -733,7 +732,7 @@ unsigned int sort_output(unsigned char portbuffer){
    }
   // A4
    if (diff & 0x02){
-	   if(portbuffer & 0x08){
+	   if(portbuffer & 0x02){
 	      result|=0x0001;
 	   }
 	   else{
@@ -743,7 +742,7 @@ unsigned int sort_output(unsigned char portbuffer){
 
    // A5
    if (diff & 0x04){
-	   if(portbuffer & 0x10){
+	   if(portbuffer & 0x04){
 	      result|=0x0040;
 	   }
 	   else{
@@ -753,7 +752,7 @@ unsigned int sort_output(unsigned char portbuffer){
 
    // A7
    if (diff & 0x08){
-	   if(portbuffer & 0x40){
+	   if(portbuffer & 0x08){
 	      result|=0x0010;
 	   }
 	   else{
@@ -770,9 +769,15 @@ unsigned int sort_output(unsigned char portbuffer){
 void spi_2_out(unsigned int daten){
    unsigned char n, unten, mitte,LED_pattern;
    unsigned int spi_valid;
+   unsigned char tries;
 
+	tries=5;
 	do{
+#ifdef MAX_PORTS_8
 	   unten=daten>>8;
+#else
+	   unten=daten;	// out4: nur ein Schieberegister
+#endif
 	   mitte=daten & 0xFF;
 	   LED_pattern=portbuffer;
 	   WRITE=0;
@@ -805,23 +810,22 @@ void spi_2_out(unsigned int daten){
 	   WRITE=1;	// Daten werden im latch gesichert...
 	   spi_valid=0;
 	   WRITE=0;
-	   for(n=0;n<=15;n++){// und zurückgelesen
+	   for(n=0;n<SPIBITS;n++){// und zurückgelesen
 		 if (P1_3)spi_valid |=1;
 		 CLK=1;
-		 if(n<15)spi_valid<<=1;
+		 if(n<SPIBITS-1)spi_valid<<=1;
 		 CLK=0;
 	   }
-	} while(spi_valid!=daten); // solange wiederholen bis Daten korrekt zurückgelesen wurden.
+	} while(spi_valid!=daten && --tries); // wiederholen bis korrekt zurueckgelesen, max. 5 Versuche
 }
-
-
+#endif
 
 
 void bus_return(void)		// Aktionen bei Busspannungswiederkehr
 {
 	unsigned char n, bw, bwh;
 
-	portbuffer=eeprom[PORTSAVE];	// Verhalten nach Busspannungs-Wiederkehr
+	portbuffer=portsave_init();	// gespeicherter Zustand vor Busspannungsausfall
 
 	bw=eeprom[0xF6];
 	for(n=0;n<=3;n++) {			// Ausgänge 1-4
@@ -851,11 +855,12 @@ void bus_return(void)		// Aktionen bei Busspannungswiederkehr
 	portchanged=1;		// Post hinterlegen damit in delaytimer nach portschalten springt
 
 
-	rm_state=portbuffer ^ eeprom[RMINV];	// Rückmeldeobjekte setzen
+	rm_state=portbuffer ^ eeprom[RMINV];	// Rueckmeldeobjekte setzen
+	out_state=portbuffer ^ eeprom[RELMODE];	// Objektwerte passend zu den Kontakten setzen
 
 
 	// Rückmeldung bei Busspannungswiederkehr
-	rm_send|=~portbuffer;// Rückmeldung nur für Objekte mit Wert 0, da Wert 1 in normalem port_schalten eh gesendet wird
+	rm_send|=~portbuffer & PORTMASK;// Rueckmeldung nur fuer Objekte mit Wert 0, da Wert 1 in normalem port_schalten eh gesendet wird
 
 }
 #ifdef BUS_DOWN
@@ -948,7 +953,47 @@ void restart_app(void) 		// Alle Applikations-Parameter zurücksetzen
 	EA=1;						// Interrupts freigeben
 #endif
 
-	IT0=0;// ??
+
 	RTCCON=0x81;				// RTC starten und OV flag setzen
 	//EX0=1;
+}
+
+
+void relais(unsigned char objno, __bit ein)	// Ausgang ein/aus, Oeffnerbetrieb invertiert das Relais
+{
+	unsigned char p=bitmask_1[objno];
+	if (eeprom[RELMODE]&p) ein=!ein;
+	if (ein) portbuffer|=p;
+	else portbuffer&=~p;
+}
+
+
+unsigned char portsave_init(void)	// neuesten Eintrag im Ringspeicher suchen, liefert den gespeicherten Portzustand
+{
+	unsigned char n,a;
+
+	if (psring[0]==psring[2]) {	// Ringspeicher noch nie beschrieben
+		ps_pos=0;
+		ps_seq=psring[0];
+		return eeprom[PORTSAVE];		// alter Speicherplatz bis Version 3.41
+	}
+	a=0;
+	for (n=0;n<31;n++) {
+		if (psring[a+2]!=(unsigned char)(psring[a]+1)) break;
+		a+=2;
+	}
+	ps_pos=n;
+	ps_seq=psring[a];
+	return psring[a+1];
+}
+
+
+void portsave_write(unsigned char val)	// Portzustand in den naechsten Platz des Ringspeichers schreiben
+{
+	ps_pos=(ps_pos+1)&0x1F;
+	ps_seq++;
+	START_WRITECYCLE;
+	WRITE_BYTE(0x00,PSRING+2*ps_pos,ps_seq);
+	FMDATA=val;			// naechstes Byte (Autoinkrement)
+	STOP_WRITECYCLE;
 }

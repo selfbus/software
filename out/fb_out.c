@@ -76,6 +76,16 @@
 * 	3.39	LIB 1.55 initiale PA jetzt 15.15.255
 * 	3.40    EEPROM Default Werte werden in Release Builds nicht mehr bei jedem Neustart geflasht, LIB 1.56
 * 	3.41    Update auf Lib 1.58
+* 	3.42    Rueckmeldung/Lese-Antwort an die erste zugeordnete GA (lib LIB_SENDGA_TABLE),
+* 			Objektwerte nach Busspannungswiederkehr und Handbedienung korrekt,
+* 			UND mit Rueckfuehrung, Sperre beachtet Oeffnerbetrieb,
+* 			Zusatzfunktion ohne Ausgang schreibt nicht mehr in fremden Speicher,
+* 			Portzustand im Ringspeicher (Flash-Verschleiss, Kollision mit Assoziationstabelle),
+* 			Nulldurchgang flankengetriggert mit Zeitueberschreitung, SPI-Ruecklesen max. 5 Versuche,
+* 			out4 bistabil (SPI) Bitzuordnung korrigiert, Bau per build.sh
+* 	3.43    lib nach KNX-Spec (Transportschicht mit Folgenummern, T_ACK/T_NAK, Timeouts,
+* 			NACK nur wenn adressiert, BUSY, Wiederholungen, Memory-Read max. 12 Byte),
+* 			RC-Kalibrierung entfernt, Phase (Nullspannung) jetzt auf 0x1CC0
  TODO
 
 * @todo:
@@ -123,7 +133,7 @@
 		#endif
 	#endif
 #endif
-#define VERSION 41
+#define VERSION 43
 
 unsigned char __at (0x00) RAM[00];
 
@@ -154,27 +164,20 @@ void main(void)
 	unsigned char timer_precounter=0;
 
 	unsigned char n,cmd,tasterpegel=0;
-	signed char cal;
 //	unsigned int m;
-	static __code signed char __at (0x1BFF) trimsave;
 #ifdef zeroswitch
-	static __code unsigned char __at (0x1BFE) phisave={16};
+	static __code unsigned char __at (0x1CC0) phisave={16};	// eigene Flash-Seite hinter dem Ringspeicher
 #endif
 	unsigned char rm_count=0;
+#ifdef zeroswitch
+	unsigned char zc_timeout=0;
+#endif
 	__bit wduf;
 	__bit tastergetoggelt=0;
 	__bit bus_activ=0;
 
 	wduf=WDCON&0x02;
 	restart_hw();							// Hardware zuruecksetzen
-// im folgendem wird der watchdof underflow abgefragt und mit gedrücktem Progtaster
-// ein resetten der cal Variable veranlasst um wieder per rs232 trimmen zu können.
-	TASTER=1;
-	if(!TASTER && wduf)cal=0;
-	else cal=trimsave;
-	TASTER=0;
-	TRIM = (TRIM+trimsave);
-	TRIM &= 0x3F;//oberen 2 bits ausblenden
 #ifdef zeroswitch
 	if(phisave<=52)	phival=phisave;
 	else phival=16;
@@ -193,7 +196,8 @@ void main(void)
 	WATCHDOG_INIT
 	WATCHDOG_START
 	restart_app();							// Anwendungsspezifische Einstellungen zuruecksetzen
-	if(!wduf)bus_return();							// Aktionen bei Busspannungswiederkehr
+	if(!wduf)bus_return();
+	else portsave_init();					// nach Watchdog-Reset nur Position im Ringspeicher bestimmen							// Aktionen bei Busspannungswiederkehr
 
 #ifndef DEBUG_MODE
 	RS_INIT_600
@@ -225,10 +229,17 @@ void main(void)
 #ifdef HAND
 				handbedienung();    // alle 16ms
 #endif
+#ifdef zeroswitch
+				if (EX0) {						// wartet auf Nulldurchgang
+					if (++zc_timeout>3) IE0=1;	// kein Nulldurchgangssignal: nach ca. 50ms ohne Synchronisation schalten
+				}
+				else zc_timeout=0;
+#endif
 				timer_precounter++;
 				if((timer_precounter&0x03)==3)
 				{
 					delay_timer();	// timer handler jedes 4. mal--> 64ms
+					tl_tick();		// Transportschicht: Verbindungs-/Quittungs-Timeout
 				}
 			}
 #ifndef zeroswitch
@@ -292,21 +303,18 @@ void main(void)
 			// portbuffer flashen, Abbruch durch ext-int wird akzeptiert und später neu probiert
 			// T1-int wird solange abgeschaltet,
 
-			if (fb_state==0 && (TH1<0XC0) && (!wait_for_ack)&& portbuffer!=eeprom[PORTSAVE]) {
-				START_WRITECYCLE;
-				WRITE_BYTE(0x01,PORTSAVE,portbuffer);
-				STOP_WRITECYCLE;
+			if (fb_state==0 && (TH1<0XC0) && (!wait_for_ack)&& portbuffer!=psring[1+2*ps_pos]) {
+				portsave_write(portbuffer);
 			}
 
 		}// end if(APPLICATION RUN..
-		else if (RTCCON>=0x80 && connected)	// Realtime clock ueberlauf
-			{			// wenn connected den timeout für Unicast connect behandeln
-			RTCCON=0x61;// RTC flag löschen
-			if(connected_timeout <= 110)// 11x 520ms --> ca 6 Sekunden
-				{
-				connected_timeout ++;
-				}
-				else send_obj_value(T_DISCONNECT);// wenn timeout dann disconnect, flag und var wird in build_tel() gelöscht
+		else if (RTCCON>=0x80 || !(RTCCON&0x01))	// RTC-Ueberlauf (oder RTC steht): Transportschicht-Timer 65 ms
+			{
+			RTCCON=0x60;
+			RTCH=0x0E;
+			RTCL=0xA0;
+			RTCCON=0x61;
+			tl_tick();
 			}
 
 
@@ -334,29 +342,17 @@ void main(void)
 				TI=0;
 				SBUF=0x55;
 			}
-			if(cmd=='+'){
-				TRIM--;
-				cal--;
-			}
-			if(cmd=='-'){
-				TRIM++;
-				cal++;
-			}
+#ifdef zeroswitch
 			if(cmd=='w'){
 				EA=0;
-				START_WRITECYCLE;	//cal an 0x1bff schreiben
-#ifdef zeroswitch
-				FMADRH= 0x1B;
-				FMADRL= 0xFE;
+				START_WRITECYCLE;	// Phase an 0x1CC0 schreiben
+				FMADRH= 0x1C;
+				FMADRL= 0xC0;
 				FMDATA= phival;
-#else
-				FMADRH= 0x1B;
-				FMADRL= 0xFF;
-#endif
-				FMDATA=	cal;
 				STOP_WRITECYCLE;
 				EA=1;				//int wieder freigeben
 			}
+#endif
 			if(cmd=='p')status60^=0x81;	// Prog-Bit und Parity-Bit im system_state toggeln
 #ifdef zeroswitch
 			if(cmd=='<'){

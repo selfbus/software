@@ -16,7 +16,10 @@
 #ifndef FB_APP_IN8
 #define FB_APP_IN8
 
-#define terminal
+// Terminal (RS232, Kalibrierung des RC-Oszillators ueber trimsave): entfernt ab 3.14,
+// der Platz wird fuer die lib (Transportschicht) gebraucht. Bei Bedarf wieder einschalten,
+// dann aber Code-Grenze in build.sh auf 0x1CC0 setzen (trimsave liegt auf 0x1CFF).
+//#define terminal
 //#define debugmode
 #include  "../com/debug.h"
 #ifdef LPC936
@@ -34,66 +37,36 @@
 #define TIMERANZ		0x09	// timeranzahl (17)
 #define PROTTIMER		TIMERANZ-1// PROTTIMER ist stets der letzte timer(0-7user,8prot,Gesmatzahl=9)
 
-#define VERSION 12
+#define VERSION 14
 //#define TYPE    0x02  // define here if not done by build configuration
 
-#if TYPE == 1
-# define wertgeber
-# define dimmer
+// Ab 3.13 nur noch Vollvarianten (Wertgeber, Zaehler, Dimmer).
+// Je Hardware gibt es zwei Varianten, weil die Jung-Applikation (2118) fuer
+// "Schalten" nur die Parameter fuer zyklisches Senden kennt (0xD5 Bit 2-3, 0xD6):
+//   mit zykls  : zyklisch senden
+//   ohne zykls : 2. Schaltebene (Objekt x.2 nach Verzoegerung)
+//
+//   TYPE  Hardware   Schalten
+//   0x0E  4TE        zyklisch senden
+//   0x0F  2TE        zyklisch senden
+//   0x10  4TE (in4)  zyklisch senden
+//   0x11  4TE        2. Schaltebene
+//   0x12  2TE        2. Schaltebene
+//   0x13  4TE (in4)  2. Schaltebene
+#if TYPE < 0x0E || TYPE > 0x13
+# error "ungültiger TYPE (0x0E..0x13)"
+#endif
+#define wertgeber
+#define zaehler
+#define dimmer
+#if TYPE <= 0x10
 # define zykls
-#elif TYPE == 2
-# define wertgeber
-# define zaehler
-# define zykls
-#elif TYPE == 3
-# define wertgeber
-# define dimmer
-#elif TYPE == 4
-# define zaehler
-# define dimmer
-# define zykls
-#elif TYPE == 5
-# define zaehler
-# define dimmer
-#elif TYPE == 6
+#endif
+#if TYPE == 0x0F || TYPE == 0x12
+# define IN8_2TE
+#endif
+#if TYPE == 0x10 || TYPE == 0x13
 # define in4
-# define wertgeber
-# define dimmer
-# define zykls
-#elif TYPE == 7
-# define in4
-# define zaehler
-# define dimmer
-# define zykls
-#elif TYPE == 8
-# define IN8_2TE
-# define wertgeber
-# define dimmer
-# define zykls
-#elif TYPE == 9
-# define IN8_2TE
-# define wertgeber
-# define zaehler
-#elif TYPE == 0x0A
-# define IN8_2TE
-# define wertgeber
-# define dimmer
-#elif TYPE == 0x0B
-# define IN8_2TE
-# define zaehler
-# define dimmer
-# define zykls
-#elif TYPE == 0x0C
-# define IN8_2TE
-# define zaehler
-# define dimmer
-#elif TYPE == 0x0D
-# define IN8_2TE
-# define wertgeber
-# define zaehler
-# define zykls
-#else
-# error "ungültiger TYPE"
 #endif
 
 //#define in4					// schaltet P0_4 - P0_7 auf pullup
@@ -106,11 +79,13 @@
 
 extern unsigned char portbuffer,p0h;	// Zwischenspeicherung der Portzustände
 extern unsigned char blocked;	// Sperrobjekte
-extern unsigned char timerbase[TIMERANZ];// Speicherplatz für die Zeitbasis
-extern unsigned char timercnt[TIMERANZ];// speicherplatz für den timercounter und 1 status bit
-extern unsigned char timerstate[TIMERANZ];//
+extern __idata unsigned char timerbase[TIMERANZ];// Speicherplatz für die Zeitbasis
+extern __idata unsigned char timercnt[TIMERANZ];// speicherplatz für den timercounter und 1 status bit
+extern __idata unsigned char timerstate[TIMERANZ];//
 extern unsigned int  __at (0x19) zaehlervalue[2];
-void pin_changed(unsigned char pinno);
+unsigned char pin_changed(unsigned char pinno);
+unsigned char get_func(unsigned char n);
+unsigned char get_base(unsigned char adr, unsigned char n);
 void schalten(__bit risefall, unsigned char pinno);	// Schaltbefehl senden
 unsigned char pin_function(unsigned char pinno);	// Funktion des Eingangs ermitteln
 unsigned char debounce(unsigned char pinno);		// Entprellzeit abwarten und prüfen
@@ -121,10 +96,12 @@ int eis5conversion(unsigned char zahl,unsigned char typ);
 void delay_timer(void);
 //void write_value_req(void);
 void sperren(unsigned char objno,unsigned char freigabe);
-unsigned long read_obj_value(unsigned char objno);
-void write_obj_value(unsigned char objno,long objvalue);
+objval_t read_obj_value(unsigned char objno) LIB_REENTRANT;
+void write_obj_value(unsigned char objno,unsigned int objvalue);
 //void read_value_req(void);
 void write_send(unsigned char objno,unsigned int objval);
+void send_wait(unsigned char objno);
+void zset(unsigned char i, unsigned int v);
 
 void send_value(unsigned char type, unsigned char objno, int sval);
 void restart_app(void);		// Alle Applikations-Parameter zurücksetzen

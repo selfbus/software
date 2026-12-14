@@ -26,6 +26,15 @@
 //				3.10	auf LIB 1.53, connected timeout, Sperre bugfix
 //              3.11    Lib 1.55
 //              3.12    Lib 1.58
+//              3.13    nur noch Vollvarianten TYPE 0x0E-0x13 (Wertgeber+Zaehler+Dimmer),
+//                      Bau ohne --stack-auto (build.sh), Bugfixes: Entprellung, Torzeit Zaehler 2,
+//                      Dimm-Wiederholung Faktor 0, Telegrammverlust bei vollem Sendepuffer,
+//                      Zaehlerwerte atomar, Sende-GA ueber Assoziationstabelle (lib)
+//                      Abgleich mit Jung-Applikation 2118 (Sperre, Jalousie, zyklisch, Dimm-Wiederholung,
+//                      Wertgeber, Schaltzaehler), Lichtszene mit Speicherfunktion
+//              3.14    lib nach KNX-Spec (Transportschicht mit Folgenummern, T_ACK/T_NAK, Timeouts,
+//                      NACK nur wenn adressiert, BUSY, Wiederholungen, Memory-Read max. 12 Byte),
+//                      Kalibrierung/Terminal entfernt, Lichtszene nur noch Abruf (Platz)
 
 
 #include "fb_app_in8.h"
@@ -51,7 +60,10 @@ void main(void)
 {
 	unsigned char n,cmd,tasterpegel=0;
 	signed char cal;
-	static __code signed char __at 0x1CFF trimsave;  unsigned int base;
+#ifdef terminal
+	static __code signed char __at 0x1CFF trimsave;
+#endif
+	unsigned int base;
 
 	unsigned char pin=0;
 #ifdef zykls
@@ -78,8 +90,10 @@ void main(void)
 	restart_hw();				// Hardware zurücksetzen
 		// serielle Schnittstelle initialisieren
 #ifndef debugmode
+#	ifdef terminal
 	RS_INIT_600
 	SBUF=0x55;// 'U' senden
+#	endif
 #else
 #	ifdef terminal
 	RS_INIT_115200
@@ -90,7 +104,10 @@ void main(void)
 
   if(!wduf){
   // Verzögerung Busspannungswiederkehr
-	  for(base=0;base<=(eeprom[0xD4]<<(eeprom[0xFE]>>4)) ;base++){//faktor startverz hohlen und um basis nach links schieben
+	  cmd=eeprom[0xFE]>>4;
+	  base=eeprom[0xD4];
+	  base<<=cmd;
+	  for(;base!=0xFFFF;base--){//faktor startverz hohlen und um basis nach links schieben
 	//	  start_rtc(130);		// rtc auf 130ms
 			RTCCON=0x60;		// RTC anhalten und Flag löschen
 			RTCH=0x1D;			// reload Real Time Clock für 65ms
@@ -136,14 +153,16 @@ void main(void)
 //	      for(n=0;n<8;n++)					// jeden Eingangspin einzel prüfen
 //	      {
 //	    	if (((p0h^portbuffer) & bitmask_1[pin]) )// Version ohne Sperre!!
-	    	if (((p0h^portbuffer) & bitmask_1[pin])&& !(blocked & bitmask_1[pin]) )//kürzeste Version
-	        {
-	          pin_changed(pin);				// Änderung verarbeiten
-	        }
-//	      }
-//	    	portbuffer|=p0h;
-	      portbuffer|=(p0h& bitmask_1[pin]);					// neuen Portzustand in buffer speichern
-	      portbuffer&=(p0h| ~bitmask_1[pin]);					// neuen Portzustand in buffer speichern
+	    	// Aenderung verarbeiten. War der Pegel nach der Entprellzeit nicht stabil,
+	    	// wird der neue Zustand NICHT uebernommen, sonst entsteht beim naechsten
+	    	// Durchlauf eine Flanke, die es am Eingang nie gab.
+	    	if (((p0h^portbuffer) & bitmask_1[pin])&& !(blocked & bitmask_1[pin]) && !pin_changed(pin)) {
+	    		;
+	    	}
+	    	else {
+	    		portbuffer|=(p0h& bitmask_1[pin]);					// neuen Portzustand in buffer speichern
+	    		portbuffer&=(p0h| ~bitmask_1[pin]);					// neuen Portzustand in buffer speichern
+	    	}
 
 	      pin++;	// nächsten pin prüfen..
 	      pin&=0x07;// maximal 0-7
@@ -153,22 +172,23 @@ void main(void)
 
 		if (RTCCON>=0x80){
 			delay_timer();	// Realtime clock ueberlauf
+			tl_tick();		// Transportschicht: Verbindungs-/Quittungs-Timeout
 		}
 
 #ifdef zykls
 		for(objno=0;objno<=7;objno++){
-	    	tmp=(eeprom[0xD5+(objno*4)]&0x0C);//0xD5/ bit 2-3 zykl senden aktiv
+    		if ((get_func(objno))==1){// bei Funktion=Schalten
+	    	tmp=(ee(0xD5+(objno*4))&0x0C);//0xD5/ bit 2-3 zykl senden aktiv
     		objstate=read_obj_value(objno);
-    		if (((eeprom[0xCE+(objno>>1)] >> ((objno & 0x01)*4)) & 0x0F)==1){// bei Funktion=Schalten
-	    		if ((tmp==0x04 && objstate==1)||(tmp==0x08 && objstate==0)|| tmp==0x0C){//bei zykl senden aktiviert
+	    		if (tmp==0x0C || (tmp && ((tmp==0x04)==(objstate!=0)))){//bei zykl senden aktiviert
 					n=timercnt[objno];
 					if ((n & 0x7F) ==0){ 		//    wenn aus oder abgelaufen
-						timercnt[objno] = (eeprom[0xD6+(objno*4)]& 0x3F)+ 0x80 ;//0xD6 Faktor Zyklisch senden x.1 + x.2 )+ einschalten
-						timerbase[objno]=(eeprom[0xF6+((objno+1)>>1)]>>(4*((objno&0x01)^0x01)))&0x07;	//Basis zyklisch senden
+						timercnt[objno] = (ee(0xD6+(objno*4))& 0x7F)+ 0x80 ;//0xD6 Faktor Zyklisch senden x.1 + x.2 )+ einschalten
+						timerbase[objno]=get_base(0xF6,objno);	//Basis zyklisch senden (bis 15 = 1,2h)
 						if (n & 0x80){// wenn timer ein war
 							if(!(blocked & bitmask_1[objno]))
 							{
-							while(!send_obj_value(objno));//send_obj_value(objno);		// Eingang x.1 zyklisch senden
+							send_wait(objno);//send_obj_value(objno);		// Eingang x.1 zyklisch senden
 							}
 						}
 					}
@@ -192,14 +212,13 @@ void main(void)
 
 
 	}// end if(APLIAKTION_RUN...
-	else if (RTCCON>=0x80 && connected)	// Realtime clock ueberlauf
-	{			// wenn connected den timeout für Unicast connect behandeln
-		RTCCON=0x61;// RTC flag löschen
-		if(connected_timeout <= 110)// 11x 520ms --> ca 6 Sekunden
-			{
-			connected_timeout ++;
-			}
-			else send_obj_value(T_DISCONNECT);// wenn timeout dann disconnect, flag und var wird in build_tel() gelöscht
+	else if (RTCCON>=0x80 || !(RTCCON&0x01))	// RTC-Ueberlauf (oder RTC steht): Transportschicht-Timer 65 ms
+	{
+		RTCCON=0x60;
+		RTCH=0x0E;
+		RTCL=0xA0;
+		RTCCON=0x61;
+		tl_tick();
 	}
 
 

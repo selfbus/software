@@ -32,7 +32,9 @@
 
 //#define IO_BISTAB
 //#define BUS_DOWN
+#if !defined(MAX_PORTS_4) && !defined(MAX_PORTS_8)
 #define MAX_PORTS_8		// Anzahl Ausgänge (nur 4 oder 8 erlaubt)
+#endif
 //#define HAND				// Handsteuerung aktiv (auskommentieren wenn nicht gewünscht)
 //#define SPIBISTAB			// Serielle Ausgabe für bistabile relaise aktivieren
 //#define panasonic
@@ -62,6 +64,17 @@
 #define	DELAYTAB	0xF9	// Start der Tabelle für Verzögerungswerte (Basis)
 
 // Adressen zum speichern von Applikations Daten
+#ifdef MAX_PORTS_8
+#define PORTMASK	0xFF
+#define SPIBITS		16	// Bits im Schieberegister (Ruecklesen)
+#else
+#define PORTMASK	0x0F
+#define SPIBITS		8
+#endif
+// Portzustaende werden reihum in 32 Plaetzen (Folgenummer, Wert) im userram 0x1C80-0x1CBF
+// gespeichert (Flash-Verschleiss). PORTSAVE (0x1D99) wird nur noch beim ersten Start gelesen:
+// das Byte ist zugleich der letzte Eintrag einer vollen Assoziationstabelle (32 Eintraege).
+#define PSRING		0x80
 #define PORTSAVE	0x99	// Portzustände
 #define TIMERANZ	0x08	// timeranzahl
 
@@ -107,6 +120,12 @@ unsigned int sort_output(unsigned char portbuffer);
 void bus_return(void);		// Aktionen bei Busspannungswiederkehr
 void restart_app(void) ;		// Alle Applikations-Parameter zurücksetzen
 void handbedienung(void);
+void relais(unsigned char objno, __bit ein);	// Ausgang ein/aus unter Beruecksichtigung Oeffner/Schliesser
+unsigned char portsave_init(void);
+void portsave_write(unsigned char val);
+extern unsigned char ps_pos;
+extern __code unsigned char __at (0x1C00+PSRING) psring[64];
+extern const unsigned char bitmask_1[8];
 unsigned long read_obj_value(unsigned char objno) ;	// gibt den Wert eines Objektes zurueck
 void write_obj_value(unsigned char objno,unsigned int objvalue);	// schreibt den aktuellen Wert eines Objektes ins 'USERRAM'
 
