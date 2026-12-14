@@ -9,7 +9,7 @@
 # Die lib wird mit LIB_SENDGA_TABLE mitkompiliert (Sende-GA = erste Zuordnung des
 # Objekts in der Assoziationstabelle); die vorgebaute fb_lpc922.lib kann das nicht.
 #
-# Ergebnis: build/<VARIANTE>.hex, Code muss unter 0x1BFE liegen (trimsave/phisave).
+# Ergebnis: build/<VARIANTE>.hex, Code muss unter 0x1C80 liegen (userram: Ringspeicher 0x1C80, phisave 0x1CC0).
 
 set -e
 cd "$(dirname "$0")"
@@ -49,7 +49,7 @@ for V in $VARIANTS; do
 		sdcc -c $CF -o "$R" "$S"
 		RELS="$RELS $R"
 	done
-	sdcc $COMMON --code-size ${CODESIZE:-0x1BFE} --xram-size 0 -o "$OUT/out.ihx" $RELS
+	sdcc $COMMON --code-size ${CODESIZE:-0x1C80} --xram-size 0 -o "$OUT/out.ihx" $RELS
 	packihx "$OUT/out.ihx" > "build/$V.hex" 2>/dev/null || cp "$OUT/out.ihx" "build/$V.hex"
 	printf "%-15s %s  %s\n" "$V" "$(grep -E 'ROM/EPROM/FLASH' "$OUT/out.mem" | tr -s ' ')" "$(grep -oE '[0-9]+ bytes available' "$OUT/out.mem")"
 done

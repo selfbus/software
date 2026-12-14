@@ -1,4 +1,4 @@
-# out bauen (ab Version 3.42)
+# out bauen (ab Version 3.43)
 
 ```bash
 SDCC_DIR=/pfad/zu/sdcc-3.1.0 ./build.sh          # alle Varianten
@@ -20,6 +20,30 @@ deshalb nicht mehr. Empfohlen ist SDCC 3.1.0 (siehe `../in8/BUILD.md`).
 | out4_h | 4 | Handbedienung |
 | out4_z | 4 | Nullspannungsschaltung |
 | out4_IO_BISTAB | 4 | bistabile Relais direkt am Port |
+
+Code-Grenze 0x1C80: dahinter liegen im userram der Ringspeicher (0x1C80) und die
+Phase der Nullspannungsschaltung (`phisave`, 0x1CC0).
+
+## Änderungen in 3.43
+
+- lib nach KNX-Spec (Transportschicht Style 3, TP1-Sicherungsschicht):
+  - Folgenummern werden geprüft: Wiederholung → nur T_ACK, falsche Nummer → T_NAK,
+    Daten von fremden Absendern werden ignoriert. T_NAK hat jetzt den richtigen Wert 0xC3.
+  - Eigene Antworten zählen die Folgenummer erst beim T_ACK der Gegenseite hoch; ohne
+    T_ACK nach 3 s bis zu 3 Wiederholungen, dann Abbau. Verbindungs-Timeout 6 s
+    (`tl_tick()` alle 65 ms, auch im laufenden Betrieb).
+  - Fremder Verbindungsaufbau während offener Verbindung → T_Disconnect an den Absender.
+  - NACK nur noch, wenn das Gerät adressiert ist; Paritätsfehler → NACK am Telegrammende.
+  - BUSY und NAK+BUSY werden erkannt (Wiederholung nach 150 Bitzeiten); Busfrei-Zeit 53 statt ca. 79 Bitzeiten.
+  - Wiederholte Telegramme (Repeat-Flag) werden nur quittiert, nicht ein zweites Mal ausgeführt.
+  - Memory-Read mit mehr als 12 Byte oder unzulässiger Adresse → Antwort mit Anzahl 0
+    (bisher Pufferüberlauf).
+  - A_Restart erst nach gesendetem T_ACK, auch verbindungslos; unbekannte Dienste werden quittiert;
+    DeviceDescriptor-Typ ≠ 0 → „nicht unterstützt“; 7-Bit-Objekte nicht mehr abgeschnitten.
+- RC-Kalibrierung (Terminal `+`/`-`) entfernt. Die Phase der Nullspannungsschaltung
+  (Terminal `<`/`>`, `w`) liegt jetzt auf 0x1CC0 und muss nach dem Update neu eingestellt werden.
+
+**Noch nicht auf Hardware getestet.**
 
 ## Änderungen in 3.42
 
