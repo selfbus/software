@@ -26,7 +26,7 @@
 //				3.10	auf LIB 1.53, connected timeout, Sperre bugfix
 //              3.11    Lib 1.55
 //              3.12    Lib 1.58
-//              3.13    Vollvarianten TYPE 0x0E/0x0F (Wertgeber+Zaehler+Dimmer+zyklisch),
+//              3.13    nur noch Vollvarianten TYPE 0x0E-0x13 (Wertgeber+Zaehler+Dimmer),
 //                      Bau ohne --stack-auto (build.sh), Bugfixes: Entprellung, Torzeit Zaehler 2,
 //                      Dimm-Wiederholung Faktor 0, Telegrammverlust bei vollem Sendepuffer,
 //                      Zaehlerwerte atomar, Sende-GA ueber Assoziationstabelle (lib)

@@ -7,7 +7,7 @@ mehr zu dieser Firmware.
 
 ```bash
 ./build.sh            # alle Typen
-./build.sh 0x0E 3     # nur bestimmte Typen
+./build.sh 0x0E 0x11  # nur bestimmte Typen
 ```
 
 Ergebnis: `build/in8_<TYPE>.hex`. Der Linker bricht ab, wenn der Code über 0x1C00 hinausgeht.
@@ -22,45 +22,44 @@ läuft auf 64-Bit-Linux, wenn die i386-Laufzeitbibliotheken installiert sind:
 SDCC_DIR=/pfad/zu/sdcc ./build.sh
 ```
 
-Mit SDCC 4.x wird der Code ca. 20 % größer. Die Typen 1–0x0D passen dann trotzdem.
-Die 4TE-Vollvariante 0x0E passt nur ohne Terminal und nur, wenn bis 0x1CC0 gelinkt wird.
-Die 2TE-Vollvariante 0x0F passt gar nicht.
+Mit SDCC 4.x wird der Code ca. 20 % größer. Die 4TE-Varianten passen dann nur ohne
+Terminal und nur, wenn bis 0x1CC0 gelinkt wird; die 2TE-Varianten passen gar nicht.
 
 ## Typen
 
-| TYPE | Gehäuse | Wertgeber | Zähler | Dimmer | zyklisch |
-|------|---------|:-:|:-:|:-:|:-:|
-| 1    | 4TE | x |   | x | x |
-| 2    | 4TE | x | x |   | x |
-| 3    | 4TE | x |   | x |   |
-| 4    | 4TE |   | x | x | x |
-| 5    | 4TE |   | x | x |   |
-| 6    | 4TE (in4) | x |   | x | x |
-| 7    | 4TE (in4) |   | x | x | x |
-| 8    | 2TE | x |   | x | x |
-| 9    | 2TE | x | x |   |   |
-| 0x0A | 2TE | x |   | x |   |
-| 0x0B | 2TE |   | x | x | x |
-| 0x0C | 2TE |   | x | x |   |
-| 0x0D | 2TE | x | x |   | x |
-| **0x0E** | 4TE | x | x | x | x |
-| **0x0F** | 2TE | x | x | x | x |
+Ab 3.13 gibt es nur noch Vollvarianten mit Wertgeber, Zähler und Dimmer. Je Hardware
+gibt es zwei Varianten. Der in8 wird mit der Jung-Applikation 2118 programmiert, und die
+kennt bei „Schalten“ nur die Parameter für zyklisches Senden. Die Varianten ohne
+zyklisches Senden nutzen diese Parameter für die **2. Schaltebene**: Objekt x.2 schaltet
+nach der eingestellten Verzögerung. In der ETS steht dabei weiterhin „zyklisch senden“.
+
+| TYPE | Hardware  | Schalten           | Release-Datei            | Größe  |
+| ---- | --------- | ------------------ | ------------------------ | ------ |
+| 0x0E | 4TE       | zyklisch senden    | `in8_4wzdyE-3.13.hex`      | 7041 B |
+| 0x0F | 2TE       | zyklisch senden    | `in8_2wzdyF-3.13.hex`      | 7101 B |
+| 0x10 | 4TE (in4) | zyklisch senden    | `in8_4_4io_wzdy10-3.13.hex` | 7041 B |
+| 0x11 | 4TE       | 2. Schaltebene     | `in8_4wzd_11-3.13.hex`     | 6990 B |
+| 0x12 | 2TE       | 2. Schaltebene     | `in8_2wzd_12-3.13.hex`     | 7058 B |
+| 0x13 | 4TE (in4) | 2. Schaltebene     | `in8_4_4io_wzd_13-3.13.hex` | 6990 B |
+
+Größen mit SDCC 3.1.0, verfügbar sind 7168 B. Die bisherigen Teilvarianten 1–0x0D
+gibt es ab 3.13 nicht mehr, sie liegen in den älteren Release-Ordnern.
 
 ## Schalter der lib_lpc922
 
 `build.sh` setzt für alle Module die folgenden Schalter. Ohne sie verhält sich
 die lib wie bisher, andere Geräte sind also nicht betroffen.
 
-| Schalter | Wirkung |
-|---|---|
-| `LIB_NO_ADC_RESPONSE` | keine Antwort auf ADC-Read der ETS (spart ca. 73 B) |
-| `LIB_OBJVAL_16BIT` | `read_obj_value()` liefert 16 statt 32 Bit |
-| `LIB_NO_STACK_AUTO` | Funktionen, die auch der Interrupt nutzt, sind reentrant; Puffer liegen im idata |
-| `LIB_SENDGA_TABLE` | Sende-GA = erste Zuordnung des Objekts in der Assoziationstabelle (bisher wurde nur Eintrag Nr. `objno` geprüft) |
+| Schalter              | Wirkung                                                                                                          |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `LIB_NO_ADC_RESPONSE` | keine Antwort auf ADC-Read der ETS (spart ca. 73 B)                                                              |
+| `LIB_OBJVAL_16BIT`    | `read_obj_value()` liefert 16 statt 32 Bit                                                                       |
+| `LIB_NO_STACK_AUTO`   | Funktionen, die auch der Interrupt nutzt, sind reentrant; Puffer liegen im idata                                 |
+| `LIB_SENDGA_TABLE`    | Sende-GA = erste Zuordnung des Objekts in der Assoziationstabelle (bisher wurde nur Eintrag Nr. `objno` geprüft) |
 
 ## Änderungen in 3.13
 
-- Neue Vollvarianten 0x0E/0x0F.
+- Nur noch 6 Vollvarianten (0x0E–0x13) statt der Teilvarianten 1–0x0D.
 - Entprellung: Ist der Pegel nach der Entprellzeit nicht stabil, wird er nicht mehr
   übernommen. Vorher entstand dadurch eine Flanke, die es am Eingang nie gab.
 - Zähler 2: Der Sync-Eingang nutzt jetzt die Torzeit von Zähler 2 (0xDA) statt der von Zähler 1.
@@ -71,5 +70,3 @@ die lib wie bisher, andere Geräte sind also nicht betroffen.
 - lib: Sende-GA über die Assoziationstabelle; ein Memory-Write mit falscher Längenangabe wird ignoriert.
 - Codegröße: Bau ohne `--stack-auto`, Hilfsfunktionen für EEPROM-Zugriffe, 16-Bit-Objektwerte.
 - Terminal (RS232/Kalibrierung) bleibt aktiv, außer bei SDCC ≥ 4 in den Vollvarianten.
-
-**Noch nicht auf Hardware getestet.**

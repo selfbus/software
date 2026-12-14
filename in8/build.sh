@@ -1,11 +1,11 @@
 #!/bin/bash
 # Baut die in8-Firmware inklusive lib_lpc922 aus dem Quelltext.
 #
-#   ./build.sh [TYPE ...]        z.B. ./build.sh 0x0E 1 3   (ohne Angabe: alle Typen)
+#   ./build.sh [TYPE ...]        z.B. ./build.sh 0x0E 0x11   (ohne Angabe: alle Typen)
 #
 # Compiler: SDCC aus PATH, oder per SDCC_DIR=<Verzeichnis mit bin/sdcc>.
 # Empfohlen ist SDCC 3.1.0 (wie bei den bisherigen Releases); mit SDCC 4.x wird
-# der Code ca. 20 % groesser, die Vollvariante 2TE (0x0F) passt dann nicht.
+# der Code ca. 20 % groesser, die 2TE-Varianten passen dann nicht.
 #
 # Gebaut wird OHNE --stack-auto. Die lib wird dazu mit den Schaltern aus
 # lib_lpc922/fb_lpc922.h (LIB_...) mitkompiliert; die vorgebaute fb_lpc922.lib
@@ -24,7 +24,7 @@ fi
 command -v sdcc >/dev/null || { echo "sdcc nicht gefunden (SDCC_DIR setzen?)"; exit 1; }
 sdcc --version | head -1
 
-TYPES=${*:-"1 2 3 4 5 6 7 8 9 0x0A 0x0B 0x0C 0x0D 0x0E 0x0F"}
+TYPES=${*:-"0x0E 0x0F 0x10 0x11 0x12 0x13"}
 
 LIBOPTS="-DLIB_NO_ADC_RESPONSE -DLIB_OBJVAL_16BIT -DLIB_NO_STACK_AUTO -DLIB_SENDGA_TABLE"
 COMMON="--model-small --iram-size 256 --xram-size 0 --data-loc 0x20"
@@ -36,7 +36,7 @@ for T in $TYPES; do
 	CF="$COMMON $OPT $LIBOPTS -I$ROOT/lib_lpc922 -DTYPE=$T"
 	RELS=""
 	SRCS="$ROOT/in8/fb_in8.c $ROOT/in8/fb_app_in8.c $ROOT/lib_lpc922/fb_lpc922.c $ROOT/com/watchdog.c"
-	case $((T)) in 8|9|10|11|12|13|15) SRCS="$SRCS $ROOT/in8/spi.c";; esac	# 2TE mit Schieberegister
+	case $((T)) in 15|18) SRCS="$SRCS $ROOT/in8/spi.c";; esac	# 2TE mit Schieberegister
 	for S in $SRCS; do
 		R=$OUT/$(basename "$S" .c).rel
 		sdcc -c $CF -o "$R" "$S"

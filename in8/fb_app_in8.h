@@ -17,8 +17,8 @@
 #define FB_APP_IN8
 
 // Terminal (RS232, Kalibrierung des RC-Oszillators ueber trimsave).
-// Mit SDCC >= 4 passen die Vollvarianten (TYPE 0x0E/0x0F) sonst nicht in den Flash.
-#if !defined(SDCC) || SDCC < 400 || TYPE < 0x0E
+// Mit SDCC >= 4 passen die Vollvarianten sonst nicht in den Flash.
+#if !defined(SDCC) || SDCC < 400
 #define terminal
 #endif
 //#define debugmode
@@ -41,74 +41,33 @@
 #define VERSION 13
 //#define TYPE    0x02  // define here if not done by build configuration
 
-#if TYPE == 1
-# define wertgeber
-# define dimmer
+// Ab 3.13 nur noch Vollvarianten (Wertgeber, Zaehler, Dimmer).
+// Je Hardware gibt es zwei Varianten, weil die Jung-Applikation (2118) fuer
+// "Schalten" nur die Parameter fuer zyklisches Senden kennt (0xD5 Bit 2-3, 0xD6):
+//   mit zykls  : zyklisch senden
+//   ohne zykls : 2. Schaltebene (Objekt x.2 nach Verzoegerung)
+//
+//   TYPE  Hardware   Schalten
+//   0x0E  4TE        zyklisch senden
+//   0x0F  2TE        zyklisch senden
+//   0x10  4TE (in4)  zyklisch senden
+//   0x11  4TE        2. Schaltebene
+//   0x12  2TE        2. Schaltebene
+//   0x13  4TE (in4)  2. Schaltebene
+#if TYPE < 0x0E || TYPE > 0x13
+# error "ungültiger TYPE (0x0E..0x13)"
+#endif
+#define wertgeber
+#define zaehler
+#define dimmer
+#if TYPE <= 0x10
 # define zykls
-#elif TYPE == 2
-# define wertgeber
-# define zaehler
-# define zykls
-#elif TYPE == 3
-# define wertgeber
-# define dimmer
-#elif TYPE == 4
-# define zaehler
-# define dimmer
-# define zykls
-#elif TYPE == 5
-# define zaehler
-# define dimmer
-#elif TYPE == 6
+#endif
+#if TYPE == 0x0F || TYPE == 0x12
+# define IN8_2TE
+#endif
+#if TYPE == 0x10 || TYPE == 0x13
 # define in4
-# define wertgeber
-# define dimmer
-# define zykls
-#elif TYPE == 7
-# define in4
-# define zaehler
-# define dimmer
-# define zykls
-#elif TYPE == 8
-# define IN8_2TE
-# define wertgeber
-# define dimmer
-# define zykls
-#elif TYPE == 9
-# define IN8_2TE
-# define wertgeber
-# define zaehler
-#elif TYPE == 0x0A
-# define IN8_2TE
-# define wertgeber
-# define dimmer
-#elif TYPE == 0x0B
-# define IN8_2TE
-# define zaehler
-# define dimmer
-# define zykls
-#elif TYPE == 0x0C
-# define IN8_2TE
-# define zaehler
-# define dimmer
-#elif TYPE == 0x0D
-# define IN8_2TE
-# define wertgeber
-# define zaehler
-# define zykls
-#elif TYPE == 0x0E
-# define wertgeber
-# define zaehler
-# define dimmer
-# define zykls
-#elif TYPE == 0x0F
-# define IN8_2TE
-# define wertgeber
-# define zaehler
-# define dimmer
-# define zykls
-#else
-# error "ungültiger TYPE"
 #endif
 
 //#define in4					// schaltet P0_4 - P0_7 auf pullup
