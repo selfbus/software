@@ -23,8 +23,11 @@ unsigned char conh, conl;   // bei bestehender Verbindung phys. Adresse des Komm
 unsigned char pcount;       // Paketzaehler, Gruppenadresszaehler
 unsigned char mem_length, mem_adrh, mem_adrl, senders_pcount;   // laenge bei memory_read_request
 
-unsigned char telegramm[23];
-unsigned char tx_buffer[8];     // Ringspeicher fuer zu sendende Telegramme
+LIB_IDATA unsigned char telegramm[23];
+LIB_IDATA unsigned char tx_buffer[8];     // Ringspeicher fuer zu sendende Telegramme
+#ifdef LIB_SENDGA_TABLE
+__idata unsigned char send_gapos[32];     // Sende-GA (Position in GA-Tabelle) je Objekt, 0xFE = keine
+#endif
 unsigned char telpos;           // Zeiger auf naechste Position im Array Telegramm
 unsigned char cs;               // checksum
 unsigned char fbrx_byte, fb_pattern;
@@ -46,12 +49,25 @@ volatile __bit connected;   // Verbindung aufgebaut
 unsigned char tx_nextwrite, tx_nextsend;
 unsigned char status60;     // Statusbyte, das normalerweise im userram an Adresse 0x60 steht
 unsigned char connected_timeout;
-__bit inc_pcount;
 __bit telegramm_ok;
 
+// Transportschicht (Style 3, KNX 3/3/4 5.4.3)
+unsigned char seq_rcv;          // erwartete Folgenummer (Bits 5..2) im naechsten T_Data_Connected vom Partner
+unsigned char tl_ack_timer, tl_rep, tl_last_resp;   // Warten auf T_ACK fuer die eigene Antwort
+unsigned char disc_h, disc_l;   // Absender fuer T_Disconnect an fremden Verbindungswunsch
+__bit wait_tack;                // OPEN_WAIT: eigene Antwort noch nicht per T_ACK bestaetigt
+__bit desc_unsup;               // A_DeviceDescriptor_Read mit nicht unterstuetztem Typ
+
+// Sicherungsschicht
+unsigned char last_src_h, last_src_l, last_cs;  // letztes korrekt empfangenes Telegramm (Wiederholung erkennen)
+__bit rx_err;                   // Paritaetsfehler im laufenden Telegramm
+__bit busy;                     // BUSY bzw. NAK+BUSY empfangen
 
 
 
+
+
+static void rx_wait(unsigned char th);
 
 void X1_int(void) __interrupt (2)       // Flanke des Startbits laest int1 aus
 {
@@ -95,10 +111,10 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
 
         unsigned char objno=tx_buffer[tx_nextsend];
         __bit build_ok=0;
-        unsigned long objvalue;
-        unsigned int gapos=0xFE;
+        objval_t objvalue;
+        unsigned char gapos=0xFE;
         unsigned char objtype=0;
-        unsigned char n, length, asspos;
+        unsigned char n, length;
         __bit type, repeatflag;
 
         repeatflag=objno&0x20;
@@ -109,31 +125,39 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
 
                 objvalue=read_obj_value(objno);     // Objektwert lesen
 
-                // Adresse in der Assoziationstabelle suchen
-                asspos=eeprom[ASSOCTABPTR]+1+2*objno;
-                if(eeprom[asspos+1]==objno) gapos=eeprom[asspos];
+#ifdef LIB_SENDGA_TABLE
+                // Sende-Gruppenadresse = erste Zuordnung des Objekts in der Assoziationstabelle,
+                // vorberechnet in init_send_gapos() (Suche hier im Interrupt waere zu langsam)
+                gapos=send_gapos[objno];
+#else
+                // Adresse in der Assoziationstabelle suchen (nur Eintrag Nummer objno)
+                n=eeprom[ASSOCTABPTR]+1+2*objno;
+                if(ee(n+1)==objno) gapos=ee(n);
+#endif
 
                 if (gapos!=0xFE) // wenn keine Gruppenadresse hinterlegt nix tun
                 {
                     n=eeprom[COMMSTABPTR]+objno+objno+objno+3;  // Adresse obj flags für Priorität holen
 
-                    telegramm[0]=0xB0 |((eeprom[n]&0x03)<< 2);  // die prio ins erste Byte des tele einfügen
+                    telegramm[0]=0xB0 |((ee(n)&0x03)<< 2);  // die prio ins erste Byte des tele einfügen
                     telegramm[1]=eeprom[ADDRTAB+1];
                     telegramm[2]=eeprom[ADDRTAB+2];
-                    telegramm[3]=eeprom[ADDRTAB+1+gapos*2];
-                    telegramm[4]=eeprom[ADDRTAB+2+gapos*2];
+                    telegramm[3]=ee(ADDRTAB+1+gapos*2);
+                    telegramm[4]=ee(ADDRTAB+2+gapos*2);
                     telegramm[6]=0x00;
                     if (type) telegramm[7]=0x40;    // read_value_response Telegramm (angefordert)
                     else telegramm[7]=0x80;         // write_value_request Telegramm (nicht angefordert)
 
-                    objtype=eeprom[n+1];            // eine Adresse höher ist objecttype
+                    objtype=ee(n+1);            // eine Adresse höher ist objecttype
 
-                    if(objtype>6) length=objtype-5; else length=1;
+                    if(objtype>6) length=objtype-5; else if(objtype==6) length=2; else length=1;  // 7 Bit: eigenes Datenbyte
                     telegramm[5]=0xE0+length;
                     if (length>1) telegramm[length+6]=objvalue; else telegramm[7]+=(objvalue&0x3F);
                     if (length>2) telegramm[length+5]=objvalue>>8;
+#ifndef LIB_OBJVAL_16BIT
                     if (length>3) telegramm[length+4]=objvalue>>16;
                     if (length>4) telegramm[length+3]=objvalue>>24;
+#endif
                     // length 6..8..10..14 nicht unterstuetzt
                     build_ok=1;
                 }
@@ -156,7 +180,10 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
                     telegramm[7]=0x40;
                     telegramm[8]=0x00;                  // Medium Type 0 (TP1), FW Type 0
                     telegramm[9]=0x12;                  // FW Version 1.2 (Maskenversion 1.2 = BCU1)
-                    inc_pcount=1;
+                    if (desc_unsup) {                   // anderer Descriptor-Typ: Antwort mit Typ 63, ohne Daten
+                        telegramm[5]=0x61;
+                        telegramm[7]=0x7F;
+                    }
                     break;
                 case 3: // read PA response (131)
                     telegramm[3]=0x00;          // Zieladresse auf 0000, da Broadcast
@@ -167,24 +194,28 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
                     break;
                 case 4: // memory_read_response (132)
                     for(n=0;n<mem_length;n++) {
-                        if (mem_adrh==0) {
-                            telegramm[n+10]=0;//userram[mem_adrl+n];
-                            if(mem_adrl+n==0x60) telegramm[n+10]=status60;  // ausser bei 0x60
-                        }
-                        else telegramm[n+10]=eeprom[mem_adrl+n];//else if (mem_adrh==1)
-                        //else telegramm[n+10]=RAM[mem_adrl+n];
+                        length=mem_adrl+n;
+                        if (mem_adrh) length=ee(length);        // 0x01xx: EEPROM
+                        else length=(length==0x60)?status60:0;  // 0x00xx: nur Systemstatus 0x60
+                        telegramm[n+10]=length;
                     }
                     telegramm[5]=mem_length+0x63;       // DRL (Anzahl Bytes + 3)
                     telegramm[6]=pcount|0x42;           // eigener Paketzaehler, TCPI und ersten beiden Befehlsbits
                     telegramm[7]=mem_length|0x40;       // letzten 2 Befehlsbits
                     telegramm[8]=mem_adrh;
                     telegramm[9]=mem_adrl;
-                    inc_pcount=1;
                     break;
+                case 8: // T-disconnect an fremden Absender (136)
+                    telegramm[3]=disc_h;
+                    telegramm[4]=disc_l;
                 case 5: // T-disconnect (133)
                     telegramm[5]=0x60;
                     telegramm[6]=0x81;
-                    connected=0;
+                    if ((objno&0x1F)==5) connected=0;
+                    break;
+                case 7: // NCD NAK Quittierung (135) mit Paketnummer vom Sender
+                    telegramm[5]=0x60;
+                    telegramm[6]=senders_pcount + 0xC3;
                     break;
     #ifdef ADC_RESPONSE
                 case 6: // READ_ADC_RESPONSE (134)
@@ -194,13 +225,7 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
                     telegramm[8]=mem_adrl;              // Requested sample count
                     telegramm[9]=0x05;                  // ADC1 Bus Voltage 0x0610 = 29.1V (ADC = U/0.1875)
                     telegramm[10]=0xA0;                 // 0x0602=28.8V, 0x0605=28.9V, 0x0642=30V, 0x0648=30.2V
-                    inc_pcount=1;                       // ADC4 PEI Type 0x0610 = PEI 15, 0x05A0 = PEI 14
-                    break;
-
-                case 7: // NCD ACK Quittierung (135) mit eigener Paketnummer
-                    telegramm[5]=0x60;                  // DRL
-                    telegramm[6]=pcount + 0xC2;         // Bit 6,7(TCPI = 11 NCD Quittierung) und Bit 0,1 (10=ACK)
-                    break;
+                    break;                              // ADC4 PEI Type 0x0610 = PEI 15, 0x05A0 = PEI 14
     #endif
                 }
                 build_ok=1;
@@ -220,7 +245,6 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
                         tx_nextsend++;
                         tx_nextsend&=0x07;
                         wait_for_ack=0;
-                        inc_pcount=0;
                         init_rx();
                         TR1=0;  // hier nicht noch einmal die ganze busfree Zeit warten
                         TH1=0xF0;
@@ -251,6 +275,7 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
             fb_pattern=1;           // 70us nach Startbit, als naecstes kommt Datenbit 0
             ack=0;                  // Empfang eines neuen Bytes, also ack/nack Flags zuruecksetzen
             nack=0;
+            busy=0;
         }
         else {                      // Daten oder Parity Bit
             if(fb_pattern<129) {                    // Daten-Bit LSB first
@@ -264,18 +289,18 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
             else {                                  // Parity-Bit wurde empfangen
                 TR1=0;
                 TF1=0; // pruefen ob erforderlich!!!
-                if(fb_parity==fbrx_bit) {               // Parity-Bit OK
-                    if (telpos==0) {                    // erstes empfangenes Byte
-                        if (fbrx_byte==0xCC) ack=1;     // ACK empfangen
-                        if (fbrx_byte==0x0C) nack=1;    // NACK empfangen
-                    }
-                    if (!ack && !nack && telpos<=22) {  // Datenbyte empfangen, pointer auf Arraygroesse begrenzen
-                        telegramm[telpos]=fbrx_byte;    // Byte speichern
-                        cs^=fbrx_byte;                  // Checksum berechnen
-                        telpos++;                       // Telegrammzeiger erhoehen
-                    }
+                if(fb_parity!=fbrx_bit) parity_ok=0;    // Parity Error
+                if (telpos==0 && parity_ok) {           // erstes empfangenes Byte: Quittung?
+                    if (fbrx_byte==0xCC) ack=1;         // ACK empfangen
+                    if (fbrx_byte==0x0C) nack=1;        // NACK empfangen
+                    if (fbrx_byte==0xC0 || fbrx_byte==0x00) busy=1; // BUSY, NAK+BUSY (wird wie BUSY behandelt)
                 }
-                else parity_ok=0;                       // Parity Error
+                if (!ack && !nack && !busy && telpos<=22) { // Datenbyte empfangen, pointer auf Arraygroesse begrenzen
+                    telegramm[telpos]=fbrx_byte;        // Byte speichern (auch mit Paritaetsfehler, dann NACK)
+                    cs^=fbrx_byte;                      // Checksum berechnen
+                    telpos++;                           // Telegrammzeiger erhoehen
+                }
+                if (!parity_ok) rx_err=1;               // Telegramm gestoert
 
                 if (wait_for_ack) {                     // es wird ein ACK erwartet
                     wait_for_ack=0;                     // Flag zurücksetzen, da wir es ja gerade abarbeiten
@@ -284,16 +309,11 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
 #ifdef ACK_RESPONSE
                         acked_tx_buffer_adresses|=(1<<tx_nextsend);
 #endif
-                        if(inc_pcount) {
-                            inc_pcount=0;
-                            pcount+=4;
-                            pcount&=0x3C;
-                        }
                     }
-                    init_rx();
+                    rx_wait((busy && parity_ok) ? 0x1E : 0xB0); // BUSY: nach 150 Bitzeiten wiederholen, sonst 53
                 }
                 else {                                  // kein ACK erwartet
-                    if (parity_ok && (!ack && !nack)) { // ganz normales Datenbyte
+                    if (!ack && !nack && !busy) {       // Datenbyte (bei Paritaetsfehler weiter empfangen, dann NACK)
                         TMOD=(TMOD & 0x0F) +0x10;       // Timer 1 als 16-Bit Timer
                         TH1=0xFA;//0xFA;                // Timer 1 auf Timeout-Position setzen (370us)
                         TL1=0x70;//4f 0xAB; (bis hierher sinds 91Âµs)
@@ -301,7 +321,7 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
                         fb_state=4;                     // naechster state: timeout = Telegramm fertig
                         EX1=1;                          // int1 aktiv, falls noch ein Byte kommt
                     }
-                    else init_rx();                     // irgendwas empfangen
+                    else rx_wait(0xB0);                 // fremde Quittung: danach 53 Bitzeiten Busfrei
                 }
             }
         }
@@ -326,10 +346,19 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
             }
             else if(telegramm[3]==eeprom[ADDRTAB+1] && telegramm[4]==eeprom[ADDRTAB+2]) its_me=1;   // phys. Adresse
             //checken ob Telegramm ok ist
-                if ((cs==0xFF)&&((telegramm[5]&0x0F)+8)== (telpos))
+                if ((cs==0xFF)&&((telegramm[5]&0x0F)+8)== (telpos)&& !rx_err)
                 {
                     telegramm_ok=1;
-                    if(its_me)tel_arrived=1;
+                    // Wiederholung (Repeat-Flag 0) des direkt vorher korrekt empfangenen Telegramms nur quittieren
+                    // (KNX 3/2/2 2.4.2); Pruefzeichen ohne Einfluss des Repeat-Flags vergleichen
+                    {
+                        unsigned char r_flag=telegramm[0]&0x20, sh=telegramm[1], sl=telegramm[2];
+                        send_byte=telegramm[telpos-1]^r_flag;
+                        if(its_me && (r_flag || sh!=last_src_h || sl!=last_src_l || send_byte!=last_cs)) tel_arrived=1;
+                        last_src_h=sh;
+                        last_src_l=sl;
+                        last_cs=send_byte;
+                    }
                 }
             fb_state=5;                 // naechster state: ACK-Position erreicht
         }
@@ -348,11 +377,12 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
             }
             else init_rx();             // Gerät nicht adressiert, also zurück zu Empfang
         }
-        else {                          // Checksum oder Parity nicht OK
+        else if (its_me) {              // Checksum oder Parity nicht OK: NACK nur wenn adressiert
             send_nack=1;
             init_tx();
             wait_for_ack=0;             // bei NACK senden nicht erneut auf ACK warten
         }
+        else init_rx();                 // nicht adressiert: gestoertes Telegramm ignorieren
         break;
 
 
@@ -451,6 +481,17 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
 }
 
 
+// Empfang initiieren und Busfrei-Zeit setzen: th=0xB0 -> 53 Bitzeiten, 0x1E -> 150 Bitzeiten
+static void rx_wait(unsigned char th)
+{
+    init_rx();
+    TR1=0;
+    TH1=th;
+    TL1=0x80;
+    TR1=1;
+}
+
+
 void init_rx(void)  // Empfangen initiieren (statemachine auf Anfang)
 {
     fb_state=0;
@@ -470,6 +511,7 @@ void init_rx(void)  // Empfangen initiieren (statemachine auf Anfang)
     EX1=1;
     ET1=1;
     telegramm_ok=0;
+    rx_err=0;
 }
 
 
@@ -506,7 +548,7 @@ void init_tx(void)      // Checksum des Telegramms berechnen und Senden initiier
 
 
 // ermittelt die Position einer GA in der GA-Tabelle, 0xFF falls nicht gefunden
-unsigned char gapos_in_gat(unsigned char gah, unsigned char gal)
+unsigned char gapos_in_gat(unsigned char gah, unsigned char gal) LIB_REENTRANT
 {
     unsigned char ga_position,n;
 
@@ -549,6 +591,52 @@ __bit send_obj_value(unsigned char objno)
 
 
 
+// Transportschicht: eigene Antwort senden und auf T_ACK warten (A7)
+static void tl_send(unsigned char objno)
+{
+    tl_last_resp=objno;
+    tl_rep=0;
+    tl_ack_timer=0;
+    wait_tack=1;
+    send_obj_value(objno);
+}
+
+// Transportschicht: Verbindung abbauen (A6)
+void tl_disconnect(void)
+{
+    connected=0;
+    wait_tack=0;
+    send_obj_value(T_DISCONNECT);
+}
+
+// Transportschicht: alle 65 ms von der App aufrufen. Verbindungs-Timeout 6 s (E16),
+// Quittungs-Timeout 3 s mit bis zu 3 Wiederholungen (E17/E18)
+void tl_tick(void)
+{
+    if (connected) {
+        if (++connected_timeout >= 92) tl_disconnect();
+        else if (wait_tack && ++tl_ack_timer >= 46) {
+            tl_ack_timer=0;
+            if (tl_rep<3) {
+                tl_rep++;
+                send_obj_value(tl_last_resp);
+            }
+            else tl_disconnect();
+        }
+    }
+}
+
+// Neustart, nachdem die Quittung (T_ACK) gesendet ist
+// Bei bestehender Verbindung vorher T_Disconnect senden (wie die sblib): Calimero/ETS warten nach
+// A_Restart, bis das Geraet die Verbindung abbaut.
+static void lib_restart(void)
+{
+    if (connected) send_obj_value(T_DISCONNECT);
+    while(tx_nextsend!=tx_nextwrite);   // Sendepuffer leer (gesendet oder 4 Versuche)
+    while(fb_state!=0);
+    AUXR1|=0x08;                        // Software Reset
+}
+
 void process_tel(void)
 {
     unsigned char tpdu, apdu;
@@ -586,104 +674,142 @@ void process_tel(void)
     else {  // Unicast oder Multiccast
         if((telegramm[5]&0x80)==0x00) { // Destination Adress Flag Bit 7, 0=phys. Adr., 1=Gruppenadr.
             if(telegramm[3]==eeprom[ADDRTAB+1] && telegramm[4]==eeprom[ADDRTAB+2]) {    // nur wenn es die eigene phys. Adr. ist
-                connected_timeout=0;    // wenn ein unicast uns betrifft den timeout ruecksetzen
+                // Transportschicht verbindungsorientiert, Style 3 (KNX 3/3/4 5.4.3)
+                __bit partner;
+                unsigned char seq;
 
-                // Unicast
-                switch (tpdu) { // transport layer control field
+                partner=(connected && conh==telegramm[1] && conl==telegramm[2]);
+                seq=telegramm[6]&0x3C;      // Folgenummer
+                if (partner) connected_timeout=0;   // Verbindungs-Timeout neu starten
+
+                if (tpdu & 0x80) {          // Steuer-PDU
+                    switch (tpdu) {
+                    case CONNECT_PDU:       // 10000000 xxxxxxxx
+                        if(!connected) {    // A1
+                            connected=1;
+                            wait_tack=0;
+                            conh=telegramm[1];  // phys. Adresse des Verbindungspartners
+                            conl=telegramm[2];
+                            pcount=0;           // Folgenummern zuruecksetzen
+                            seq_rcv=0;
+                            connected_timeout=0;
+                        }
+                        else if (!partner) {    // E01: fremder Verbindungswunsch -> A10
+                            disc_h=telegramm[1];
+                            disc_l=telegramm[2];
+                            send_obj_value(T_DISCONNECT_OTHER);
+                        }
+                        break;                  // E00 (gleicher Partner): A0
+
+                    case DISCONNECT_PDU:    // 10000001 xxxxxxxx
+                        if (partner) {          // A5: nur vom Verbindungspartner, keine Antwort
+                            connected=0;
+                            wait_tack=0;
+#ifdef LIB_SENDGA_TABLE
+                            init_send_gapos();  // Assoziationstabelle koennte neu programmiert sein
+#endif
+                        }
+                        break;
+
+                    case ACK_PDU:           // 11ssss10: T_ACK
+                        if (partner && wait_tack) {
+                            if (seq==pcount) {  // E08: A8
+                                wait_tack=0;
+                                pcount=(pcount+4)&0x3C;
+                            }
+                            else tl_disconnect();   // E09 in OPEN_WAIT: A6
+                        }
+                        break;
+
+                    case NACK_PDU:          // 11ssss11: T_NAK
+                        if (partner && seq==pcount) {
+                            if (wait_tack && tl_rep<3) {    // E12 in OPEN_WAIT: A9
+                                tl_rep++;
+                                tl_ack_timer=0;
+                                send_obj_value(tl_last_resp);
+                            }
+                            else tl_disconnect();   // E12 in OPEN_IDLE, E13: A6
+                        }
+                        break;
+                    }
+                }
+                else if (tpdu & 0x40) {     // T_Data_Connected
+                    if (partner) {          // E07 (fremder Absender) und CLOSED: A0
+                        senders_pcount=seq;
+                        ab=(seq_rcv-4)&0x3C;
+                        send_obj_value((seq==seq_rcv || seq==ab) ? NCD_ACK : NCD_NAK);  // E04/E05: A2/A3, E06: A4
+                        if (seq==seq_rcv) { // E04: A2
+                            seq_rcv=(seq_rcv+4)&0x3C;
+
+                            switch (tpdu) { // Anwendungsschicht
 #ifdef ADC_RESPONSE
-                case DATA_PDU_ADC_READ:
-                    mem_adrh = telegramm[7];    // Remember ADC Channel, reuse mem_adrh to save ram
-                    mem_adrl = telegramm[8];    // Remember sample count
-                    send_obj_value(NCD_ACK_OWN);
-                    send_obj_value(READ_ADC_RESPONSE);
-                    break;
+                            case DATA_PDU_ADC_READ:
+                                mem_adrh = telegramm[7];    // Remember ADC Channel, reuse mem_adrh to save ram
+                                mem_adrl = telegramm[8];    // Remember sample count
+                                tl_send(READ_ADC_RESPONSE);
+                                break;
 #endif
 
-                case DATA_PDU_MEMORY_OPERATIONS:
-                    if(connected){
-                        senders_pcount=telegramm[6]&0x3C;
-                        apdu &= 0xF0;                       // da bei memory operations nur obere 4 Bits aktiv
-                        if(apdu==WRITE_MEMORY_REQUEST) {    // 01pppp10 1000xxxx
-                            send_obj_value(NCD_ACK);
-                            //write_memory();
-                            {
-                                ab=telegramm[7]&0x0F;       // Anzahl Bytes
+                            case DATA_PDU_MEMORY_OPERATIONS:
+                                ab=telegramm[7]&0x3F;       // Anzahl Bytes (6 Bit)
+                                apdu &= 0xC0;               // APCI-Rest
+                                if(apdu==WRITE_MEMORY_REQUEST) {    // 01pppp10 10nnnnnn
+                                    if ((unsigned char)(ab+3) > (telegramm[5]&0x0F)) ab=0;  // mehr Bytes angegeben als im Telegramm: nichts schreiben
+                                    if (telegramm[8]>1) ab=0;  // nur 0x00xx (status60) und 0x01xx (EEPROM), sonst wuerde WRITE_BYTE in die Seite 0x1Cxx (Code) schreiben
 
-                                while(fb_state!=0);         // warten falls noch gesendet wird
+                                    while(fb_state!=0);         // warten falls noch gesendet wird
 
-                                EA=0;
-                                START_WRITECYCLE;           // load command, leert das pageregister
-                                for(n=0;n<ab;n++) {
-                                    if(telegramm[8]==0)
-                                    {
-                                        if((telegramm[9]+n)==0x60) status60=telegramm[10+n];
+                                    EA=0;
+                                    START_WRITECYCLE;           // load command, leert das pageregister
+                                    for(n=0;n<ab;n++) {
+                                        unsigned char adr=telegramm[9]+n;
+                                        if(telegramm[8]==0)
+                                        {
+                                            if(adr==0x60) status60=telegramm[10+n];
+                                        }
+                                    #ifdef LOCK_VD_VERSION      // Lock Firmware to specified VD Version
+                                        #warning VD Version Lock is active!
+                                        else if ( (telegramm[9]+n) == 0x00 || (telegramm[9]+n) >0x07 )  // Manufacturer & Device ID sperren
+                                    #elif defined LOCK_DEVICE_ID       // Device Lock option
+                                        #warning Device Lock Option is active!
+                                        else if ( (telegramm[9]+n) == 0x00 || (telegramm[9]+n) >0x06 )  // Manufacturer & Device ID sperren
+                                    #else
+                                        else
+                                    #endif
+                                        WRITE_BYTE(telegramm[8],adr,telegramm[n+10]);
+
+                                        if (((adr&0x3F)==0x3F) && (unsigned char)(n+1)!=ab) {     // Ende des 64-Byte Pageregisters, also zwischendurch flashen
+                                            STOP_WRITECYCLE;    // write command, schreibt pageregister ins flash und versetzt CPU in idle fuer 4ms
+                                            START_WRITECYCLE;   // load command, leert das pageregister
+                                        }
                                     }
-                                #ifdef LOCK_VD_VERSION      // Lock Firmware to specified VD Version
-                                    #warning VD Version Lock is active!
-                                    else if ( (telegramm[9]+n) == 0x00 || (telegramm[9]+n) >0x07 )  // Manufacturer & Device ID sperren
-                                #elif defined LOCK_DEVICE_ID       // Device Lock option
-                                    #warning Device Lock Option is active!
-                                    else if ( (telegramm[9]+n) == 0x00 || (telegramm[9]+n) >0x06 )  // Manufacturer & Device ID sperren
-                                #else
-                                    else
-                                #endif
-                                    WRITE_BYTE(telegramm[8],telegramm[9]+n,telegramm[n+10]);
-
-                                    if ((((telegramm[9]+n)&0x3F)==0x3F) && n!=(ab-1)) {     // Ende des 64-Byte Pageregisters, also zwischendurch flashen
-                                        STOP_WRITECYCLE;    // write command, schreibt pageregister ins flash und versetzt CPU in idle fuer 4ms
-                                        START_WRITECYCLE;   // load command, leert das pageregister
-                                    }
+                                    STOP_WRITECYCLE;            // write command, schreibt pageregister ins flash und versetzt CPU in idle fuer 4ms
+                                    EA=1;
                                 }
-                                STOP_WRITECYCLE;            // write command, schreibt pageregister ins flash und versetzt CPU in idle fuer 4ms
-                                EA=1;
-                            }
+                                if(apdu==READ_MEMORY_REQUEST) {     // 01pppp10 00nnnnnn
+                                    if (ab>12 || telegramm[8]>1) ab=0;  // zu viel oder Adresse nicht lesbar: Antwort mit Anzahl 0
+                                    mem_length=ab;              // Anzahl Bytes fuer spaeteres(!) memory Auslesen
+                                    mem_adrh = telegramm[8];    // Adresse
+                                    mem_adrl = telegramm[9];
+                                    tl_send(READ_MEMORY_RESPONSE);
+                                }
+                                break;
+
+                            case DATA_PDU_MISC_OPERATIONS:
+                                if(apdu==RESTART_REQUEST) {     // 01pppp11 10000000: erst T_ACK senden, dann Reset
+                                    lib_restart();
+                                }
+                                if((apdu&0xC0)==READ_MASK_VERSION_REQUEST) {    // 01pppp11 00dddddd: A_DeviceDescriptor_Read
+                                    desc_unsup=(apdu!=0);   // nur Typ 0 (Maskenversion)
+                                    tl_send(READ_MASK_VERSION_RESPONSE);
+                                }
+                                break;
+                            }                   // andere Dienste: nur T_ACK
                         }
-                        if(apdu==READ_MEMORY_REQUEST) {     // 01pppp10 0000xxxx
-                            mem_length=telegramm[7];        // Anzahl Bytes fuer spaeteres(!) memory Auslesen
-                            mem_adrh = telegramm[8];        // Adresse
-                            mem_adrl = telegramm[9];
-                            send_obj_value(NCD_ACK);
-                            send_obj_value(READ_MEMORY_RESPONSE);
-                        }
                     }
-                    break;
-
-                case DATA_PDU_MISC_OPERATIONS:
-                    senders_pcount=telegramm[6]&0x3C;
-                    if(apdu==RESTART_REQUEST) {     // 01pppp11 10000000
-                        AUXR1|=0x08;                // Software Reset
-                    }
-                    if(apdu==READ_MASK_VERSION_REQUEST) {       // 01pppp11 00000000
-                        send_obj_value(NCD_ACK);
-                        send_obj_value(READ_MASK_VERSION_RESPONSE);
-                    }
-                    break;
-
-                case CONNECT_PDU:   // 10000000 xxxxxxxx
-                    if(!connected) {        // wenn bereits verbunden: ignorieren
-                        connected=1;
-                        conh=telegramm[1];  // phys. Adresse des Verbindungspartners
-                        conl=telegramm[2];
-                        pcount=0;           // Paketzaehler zuruecksetzen
-                        inc_pcount=0;
-                        RTCCON=0x60;        // RTC stoppen
-                        RTCH=0x0B;          // reload Real Time Clock, 52ms
-                        RTCL=0xB3;
-                        RTCCON=0x61;        // RTC starten
-//sparen              connected_timeout=0;  // den timeout ruecksetzen
-                    }
-                    break;
-
-                case DISCONNECT_PDU:    // 10000001 xxxxxxxx
-                    if(conh==telegramm[1] && conl==telegramm[2] )   {   // nur abbauen, wenn verbunden und Anforderung vom Verbindungspartner, kein ACK senden
-                        connected=0;
-                    }
-                    break;
-
-                case NACK_PDU:  // 11pppp11 xxxxxxxx
-                    send_obj_value(T_DISCONNECT);
-                    connected=0;//connected_timeout=111; spartipp 5 Byte wenn send.. weg kommt.
-                    break;
+                }
+                else if (tpdu==0x03 && apdu==RESTART_REQUEST) { // A_Restart verbindungslos (T_Data_Individual)
+                    lib_restart();
                 }
             }
         }
@@ -699,7 +825,7 @@ void process_tel(void)
             if (gapos != 0xFF)
             {
                 atp = eeprom[ASSOCTABPTR];      // Association Table Pointer
-                assmax = atp + eeprom[atp] * 2; // Erster Eintrag = Anzahl Eintraege
+                assmax = atp + ee(atp) * 2; // Erster Eintrag = Anzahl Eintraege
 
                 // Schleife ueber alle Eintraege in der Ass-Table, denn es koennten mehrere Objekte
                 // der gleichen Gruppenadresse zugeordnet sein.
@@ -707,9 +833,9 @@ void process_tel(void)
                 {
                     // Erste GA-Position aus ASS Tabelle lesen
                     // Wenn Positionsnummer uebereinstimmt dann behandeln
-                    if (gapos == eeprom[asspos])
+                    if (gapos == ee(asspos))
                     {
-                        objno = eeprom[asspos + 1];      // Objektnummer
+                        objno = ee(asspos + 1);      // Objektnummer
                         objflags = read_objflags(objno); // Objekt Flags lesen
 
                         // Objektwerte schreiben (zB. EISx)     00000000 10xxxxxx
@@ -781,10 +907,20 @@ void set_pa(void)
 
 
 
+unsigned char ee(unsigned char adr) __reentrant
+{
+    return eeprom[adr];
+}
+
+unsigned char read_objtype(unsigned char objno)
+{
+    return(ee(eeprom[COMMSTABPTR]+4+objno+objno+objno));
+}
+
 unsigned char read_objflags(unsigned char objno)
 {
 //  return(eeprom[eeprom[COMMSTABPTR]+3+3*objno]);
-    return(eeprom[eeprom[COMMSTABPTR]+3+objno+objno+objno]);
+    return(ee(eeprom[COMMSTABPTR]+3+objno+objno+objno));
 }
 
 
@@ -798,14 +934,14 @@ unsigned char find_first_objno(unsigned char gah, unsigned char gal)
     gaposgat=gapos_in_gat(gah,gal);
 
     atp=eeprom[ASSOCTABPTR];    // Pointer auf Assoziationstabelle
-    assmax=eeprom[atp];         // Anzahl Assoziationen
+    assmax=ee(atp);         // Anzahl Assoziationen
     if (gaposgat!=0xFF) {       // falls Gruppenadresse nicht vorhanden
         n=0;
         asspos=atp+1;
         while(n<assmax) {       // Schleife ueber Assoziationstabelle
-            gaposass=eeprom[asspos];
+            gaposass=ee(asspos);
             if(gaposgat==gaposass) {
-                objno=eeprom[asspos+1];
+                objno=ee(asspos+1);
                 n=assmax;
             }
             n++;
@@ -867,7 +1003,31 @@ void restart_hw(void)
     tx_nextwrite=0; // Zeiger auf naechste zu schreibende Objektnr. in tx_buffer
     tx_nextsend=0;  // Zeiger auf naechste zu sendende Objektnr. in tx_buffer
     pcount=0;       // Paketzaehler initialisieren
-    inc_pcount=0;
     connected=0;    // keine Verbindung
+    wait_tack=0;
+#ifdef LIB_SENDGA_TABLE
+    init_send_gapos();
+#endif
     init_rx();      // Empfang initialisieren
 }
+
+
+#ifdef LIB_SENDGA_TABLE
+// Sende-GA je Objekt aus der Assoziationstabelle bestimmen: die erste Zuordnung
+// eines Objekts ist seine Sende-Adresse. Rueckwaerts laufen, damit die erste gewinnt.
+void init_send_gapos(void)
+{
+    unsigned char p, i, objno;
+
+    for (i=0;i<32;i++) send_gapos[i]=0xFE;
+    p=eeprom[ASSOCTABPTR];
+    i=ee(p);                        // Anzahl Eintraege
+    if (i==0xFF) return;            // nicht programmiert
+    p+=i+i+1;                       // hinter letzten Eintrag
+    while (i--) {
+        p-=2;                       // Eintrag: GA-Position, Objektnummer
+        objno=ee(p+1);
+        if (objno<32) send_gapos[objno]=ee(p);
+    }
+}
+#endif

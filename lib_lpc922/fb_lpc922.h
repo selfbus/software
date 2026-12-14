@@ -29,8 +29,29 @@
 // Optionen
 //#define LOCK_VD_VERSION   // Schreibschutz Adresse 0x01-0x07 (ca. 89Byte extra) oder
 //#define LOCK_DEVICE_ID    // Schreibschutz Adresse 0x01-0x06 (ca. 89Byte extra)
+#ifndef LIB_NO_ADC_RESPONSE
 #define ADC_RESPONSE      // Antwortet auf ADC Read Anfragen der ETS -> Geräte Info viel schneller! (ca. 73Byte extra)
+#endif
 //#define ACK_RESPONSE      // Flag-Array in dem die Adresse des Ringpuffers gesichert wird, dessen Objekt geackt wurde
+
+// Optionen fuer Apps, die die lib aus dem Quelltext mitbauen (per -D an alle Module, siehe in8/build.sh).
+// Ohne diese Schalter verhaelt sich die lib wie bisher.
+//   LIB_NO_ADC_RESPONSE  ADC_RESPONSE weglassen (spart Code)
+//   LIB_OBJVAL_16BIT     read_obj_value() liefert 16 statt 32 Bit (spart Code, Objekte max. 2 Byte)
+//   LIB_NO_STACK_AUTO    fuer Bau OHNE --stack-auto: vom Interrupt mitbenutzte Funktionen reentrant
+//   LIB_SENDGA_TABLE     Sende-GA je Objekt ueber die Assoziationstabelle suchen (erste Zuordnung)
+//                        statt nur Eintrag Nummer objno zu pruefen (32 Byte idata)
+#ifdef LIB_OBJVAL_16BIT
+typedef unsigned int objval_t;
+#else
+typedef unsigned long objval_t;
+#endif
+#ifdef LIB_NO_STACK_AUTO
+# define LIB_REENTRANT __reentrant
+#else
+# define LIB_REENTRANT
+#endif
+#define LIB_IDATA       // Puffer im direkt adressierbaren RAM (kuerzerer Code)
 
 // Damit die Eclipse Code Analyse nicht so viele Warnungen anzeigt:
 #ifndef SDCC
@@ -55,7 +76,8 @@
 #define READ_MEMORY_RESPONSE        132
 #define T_DISCONNECT                133
 #define READ_ADC_RESPONSE           134
-#define NCD_ACK_OWN                 135
+#define NCD_NAK                     135     // T_NAK mit Paketnummer vom Sender
+#define T_DISCONNECT_OTHER          136     // T_Disconnect an disc_h/disc_l (fremder Verbindungswunsch)
 
 // TPDU Befehlsgruppen
 #define GROUP_PDU                   0x00
@@ -66,7 +88,8 @@
 #define DATA_PDU_MISC_OPERATIONS    0x43
 #define CONNECT_PDU                 0x80
 #define DISCONNECT_PDU              0x81
-#define NACK_PDU                    0x83
+#define ACK_PDU                     0xC2    // T_ACK
+#define NACK_PDU                    0xC3    // T_NAK
 
 // APDU Befehle
 #define SET_PHYSADDR_REQUEST        0XC0
@@ -138,8 +161,8 @@
 
 
 // Globale Variablen
-extern unsigned char telegramm[23];
-extern unsigned char tx_buffer[8];
+extern LIB_IDATA unsigned char telegramm[23];
+extern LIB_IDATA unsigned char tx_buffer[8];
 extern unsigned char telpos;            // Zeiger auf naechste Position im Array Telegramm
 extern volatile __bit interrupted;      // wird durch interrupt-routine gesetzt. so kann eine andere routine pruefen, ob sie unterbrochen wurde
 extern volatile unsigned char fb_state;
@@ -151,6 +174,7 @@ extern __bit ack, nack, tel_arrived, tel_sent, wait_for_ack;
 extern __bit send_ack, send_nack;
 extern unsigned char tx_nextwrite, tx_nextsend, status60;
 extern unsigned char connected_timeout;
+extern __bit wait_tack;
 
 #ifdef LPC936
     #define USERRAM_ADDR 0x3800
@@ -174,22 +198,29 @@ void T1_int(void) __interrupt (3) ;
 void init_rx(void) ;
 void init_tx(void) ;
 
-unsigned char gapos_in_gat(unsigned char gah, unsigned char gal) ;
+unsigned char gapos_in_gat(unsigned char gah, unsigned char gal) LIB_REENTRANT;
 __bit build_tel(unsigned char objno) ;
 __bit send_obj_value(unsigned char objno);
 void restart_hw(void);
+#ifdef LIB_SENDGA_TABLE
+void init_send_gapos(void);  // Sende-GA Tabelle aus Assoziationstabelle aufbauen
+#endif
+void tl_tick(void);         // Transportschicht-Timer, alle 65 ms aufrufen (Verbindungs- und Quittungs-Timeout)
+void tl_disconnect(void);   // Verbindung abbauen (T_Disconnect senden)
 void process_tel(void);     // Interrupt von Timer 1, 370us keine Busaktivitaet seit letztem Byte,
                             // d.h. Telegramm wurde komplett uebertragen
 //void write_memory(void);  // write_memory_request - empfangene Daten in Speicher schreiben
 void set_pa(void);          // neue phys. Adresse programmieren
 unsigned char read_objflags(unsigned char objno);   // Objektflags lesen
+unsigned char read_objtype(unsigned char objno);    // Objekttyp lesen
+unsigned char ee(unsigned char adr) __reentrant;    // eeprom[adr] lesen (kompakter als Inline-Zugriff)
 //OBSOLETE: unsigned char find_first_objno(unsigned char gah, unsigned char gal);
 
 
 // Funktionen in APP
 extern void write_value_req(unsigned char objno) ;      // Routine zur Verarbeitung eingegegangener Telegramme zum Schreiben eines Objektwertes
 extern void read_value_req(unsigned char objno) ;       // Objektwerte lesen angefordert
-extern unsigned long read_obj_value(unsigned char objno) ;  // gibt den Wert eines Objektes zurueck
+extern objval_t read_obj_value(unsigned char objno) LIB_REENTRANT;  // gibt den Wert eines Objektes zurueck
 extern void restart_app(void) ;         // Alle Applikations-Parameter zuruecksetzen
 
 
