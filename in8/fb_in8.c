@@ -26,6 +26,10 @@
 //				3.10	auf LIB 1.53, connected timeout, Sperre bugfix
 //              3.11    Lib 1.55
 //              3.12    Lib 1.58
+//              3.13    Vollvarianten TYPE 0x0E/0x0F (Wertgeber+Zaehler+Dimmer+zyklisch),
+//                      Bau ohne --stack-auto (build.sh), Bugfixes: Entprellung, Torzeit Zaehler 2,
+//                      Dimm-Wiederholung Faktor 0, Telegrammverlust bei vollem Sendepuffer,
+//                      Zaehlerwerte atomar, Sende-GA ueber Assoziationstabelle (lib)
 
 
 #include "fb_app_in8.h"
@@ -90,7 +94,10 @@ void main(void)
 
   if(!wduf){
   // Verzögerung Busspannungswiederkehr
-	  for(base=0;base<=(eeprom[0xD4]<<(eeprom[0xFE]>>4)) ;base++){//faktor startverz hohlen und um basis nach links schieben
+	  cmd=eeprom[0xFE]>>4;
+	  base=eeprom[0xD4];
+	  base<<=cmd;
+	  for(;base!=0xFFFF;base--){//faktor startverz hohlen und um basis nach links schieben
 	//	  start_rtc(130);		// rtc auf 130ms
 			RTCCON=0x60;		// RTC anhalten und Flag löschen
 			RTCH=0x1D;			// reload Real Time Clock für 65ms
@@ -136,14 +143,16 @@ void main(void)
 //	      for(n=0;n<8;n++)					// jeden Eingangspin einzel prüfen
 //	      {
 //	    	if (((p0h^portbuffer) & bitmask_1[pin]) )// Version ohne Sperre!!
-	    	if (((p0h^portbuffer) & bitmask_1[pin])&& !(blocked & bitmask_1[pin]) )//kürzeste Version
-	        {
-	          pin_changed(pin);				// Änderung verarbeiten
-	        }
-//	      }
-//	    	portbuffer|=p0h;
-	      portbuffer|=(p0h& bitmask_1[pin]);					// neuen Portzustand in buffer speichern
-	      portbuffer&=(p0h| ~bitmask_1[pin]);					// neuen Portzustand in buffer speichern
+	    	// Aenderung verarbeiten. War der Pegel nach der Entprellzeit nicht stabil,
+	    	// wird der neue Zustand NICHT uebernommen, sonst entsteht beim naechsten
+	    	// Durchlauf eine Flanke, die es am Eingang nie gab.
+	    	if (((p0h^portbuffer) & bitmask_1[pin])&& !(blocked & bitmask_1[pin]) && !pin_changed(pin)) {
+	    		;
+	    	}
+	    	else {
+	    		portbuffer|=(p0h& bitmask_1[pin]);					// neuen Portzustand in buffer speichern
+	    		portbuffer&=(p0h| ~bitmask_1[pin]);					// neuen Portzustand in buffer speichern
+	    	}
 
 	      pin++;	// nächsten pin prüfen..
 	      pin&=0x07;// maximal 0-7
@@ -157,18 +166,18 @@ void main(void)
 
 #ifdef zykls
 		for(objno=0;objno<=7;objno++){
-	    	tmp=(eeprom[0xD5+(objno*4)]&0x0C);//0xD5/ bit 2-3 zykl senden aktiv
+    		if ((get_func(objno))==1){// bei Funktion=Schalten
+	    	tmp=(ee(0xD5+(objno*4))&0x0C);//0xD5/ bit 2-3 zykl senden aktiv
     		objstate=read_obj_value(objno);
-    		if (((eeprom[0xCE+(objno>>1)] >> ((objno & 0x01)*4)) & 0x0F)==1){// bei Funktion=Schalten
-	    		if ((tmp==0x04 && objstate==1)||(tmp==0x08 && objstate==0)|| tmp==0x0C){//bei zykl senden aktiviert
+	    		if (tmp==0x0C || (tmp && ((tmp==0x04)==(objstate!=0)))){//bei zykl senden aktiviert
 					n=timercnt[objno];
 					if ((n & 0x7F) ==0){ 		//    wenn aus oder abgelaufen
-						timercnt[objno] = (eeprom[0xD6+(objno*4)]& 0x3F)+ 0x80 ;//0xD6 Faktor Zyklisch senden x.1 + x.2 )+ einschalten
-						timerbase[objno]=(eeprom[0xF6+((objno+1)>>1)]>>(4*((objno&0x01)^0x01)))&0x07;	//Basis zyklisch senden
+						timercnt[objno] = (ee(0xD6+(objno*4))& 0x3F)+ 0x80 ;//0xD6 Faktor Zyklisch senden x.1 + x.2 )+ einschalten
+						timerbase[objno]=get_base(0xF6,objno)&0x07;	//Basis zyklisch senden
 						if (n & 0x80){// wenn timer ein war
 							if(!(blocked & bitmask_1[objno]))
 							{
-							while(!send_obj_value(objno));//send_obj_value(objno);		// Eingang x.1 zyklisch senden
+							send_wait(objno);//send_obj_value(objno);		// Eingang x.1 zyklisch senden
 							}
 						}
 					}

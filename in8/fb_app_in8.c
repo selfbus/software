@@ -28,9 +28,9 @@ unsigned int objstate;		// Zwischenspeicher der Objektzustände x.1 (Bit 0-7) und
 unsigned char blocked;			//zwischenspeicherung der Sperren
 unsigned char timer_base,timer_state;			// Timer für Schaltverzögerungen, wird alle 130ms hochgezählt
 unsigned int timer;
-unsigned char timerbase[TIMERANZ];// Speicherplatz für die Zeitbasis
-unsigned char timercnt[TIMERANZ];// speicherplatz für den timercounter und 1 status bit
-unsigned char timerstate[TIMERANZ];//
+__idata unsigned char timerbase[TIMERANZ];// Speicherplatz für die Zeitbasis
+__idata unsigned char timercnt[TIMERANZ];// speicherplatz für den timercounter und 1 status bit
+__idata unsigned char timerstate[TIMERANZ];//
 unsigned char pinnoX4,para_adr,pinno;
 unsigned char para_value;
 //unsigned char __at 0x08 objectvalue_zl[2];
@@ -42,17 +42,32 @@ unsigned char __at (0x1E) schrittzaehler[2];//
 __bit objval=0,jobj=0;
 __bit st_Flanke=0;
 
-void pin_changed(unsigned char pin_no)
+__code const unsigned char objmask[8]={0x01,0x03,0x07,0x0F,0x1F,0x3F,0x7F,0xFF};
+
+unsigned char get_func(unsigned char n)
+{
+	unsigned char v=ee(0xCE+(n>>1));
+	if (n&0x01) v>>=4;
+	return v&0x0F;
+}
+
+unsigned char get_base(unsigned char adr, unsigned char n)
+{
+	unsigned char v=ee(adr+((n+1)>>1));
+	if (!(n&0x01)) v>>=4;
+	return v&0x0F;
+}
+
+unsigned char pin_changed(unsigned char pin_no)	// 0: Pegel nicht stabil (Prellen), nichts verarbeitet
 {
 //	long duration=1;		// falls seitens ETS falsch programmiert 8ms default
 #ifdef zaehler
-	int maxzaehler;
+	unsigned int maxzaehler;
 #endif
 	unsigned char tmp;
 	unsigned char objoffset=8;
 	unsigned char typ=0;
 	unsigned char n;
-	timer_base=0;
 	para_value=0;
 
 	pinno=pin_no;
@@ -62,10 +77,11 @@ void pin_changed(unsigned char pin_no)
 
 	if (debounce(pinno))			// Entprellzeit abwarten und prüfen
   {
-	timer_base=(eeprom[0xF6+((pinno+1)>>1)]>>(4*((pinno&0x01)^0x01)))&0x07  ;
-	st_Flanke=(((portbuffer>>pinno)&0x01)==0) && (((p0h>>pinno)&0x01)==1);
+	timer_base=get_base(0xF6,pinno)&0x07  ;
+	tmp=bitmask_1[pinno];
+	st_Flanke=(p0h & tmp) && !(portbuffer & tmp);
 	timer_state=timerstate[pinno];
-	switch ((eeprom[0xCE+(pinno>>1)] >> ((pinno & 0x01)*4)) & 0x0F)	// Funktion des Eingangs
+	switch (get_func(pinno))	// Funktion des Eingangs
     {
     case 0x01:				// Funktion Schalten
     	schalten(st_Flanke,pinno);			// Flanke Eingang x.1
@@ -74,9 +90,9 @@ void pin_changed(unsigned char pin_no)
 		schalten(st_Flanke,pinno+8);		// Flanke Eingang x.2
 
 #else			// ohne zyklisch senden dafür 2. schaltebene
-        tmp=(eeprom[para_adr]&0x0C);//0xD5/ bit 2-3 zykl senden aktiv 2. Schaltebene
+        tmp=(ee(para_adr)&0x0C);//0xD5/ bit 2-3 zykl senden aktiv 2. Schaltebene
 		if ((tmp==0x04 && st_Flanke==1)||(tmp==0x08 && st_Flanke==0)){
-        	 timercnt[pinno]= eeprom[para_adr+1]+ 0x80;//0xD6 Faktor Dauer )
+        	 timercnt[pinno]= ee(para_adr+1)+ 0x80;//0xD6 Faktor Dauer )
          	 timerbase[pinno]=0;
          	 timer_state = 0x20|st_Flanke;//speichern des portzustandes
          }
@@ -92,11 +108,11 @@ void pin_changed(unsigned char pin_no)
     		 ***********************/
 #ifdef dimmer
          if (st_Flanke){// Taster gedrueckt -> schauen wie lange gehalten
-  			timercnt[pinno]=0x80+(eeprom[0xD7+(pinnoX4)]&0x7F);	// Faktor/Dauer
+  			timercnt[pinno]=0x80+(ee(0xD7+(pinnoX4))&0x7F);	// Faktor/Dauer
 			timerbase[pinno]=timer_base;
 
    			objval=(read_obj_value(pinno+8)>>3)&0x01;
-  			switch (eeprom[para_adr]&0x70) {
+  			switch (ee(para_adr)&0x70) {
   			case 0x00:	// UM Dimmen
   				objval = !objval;	// Dimmrichtung ändern
   				break;
@@ -109,18 +125,20 @@ void pin_changed(unsigned char pin_no)
   			//case 0x40:
   				objval=0;
   			}
-  			if(objval){	// wenn heller dimmen soll
-  				timer_state = ((eeprom[para_adr+0x01]&0x38)>>3)+ 0x48;	// dimmen
-  				}
-  			else{		// wenn dunkler dimmen soll
-  				timer_state = (eeprom[para_adr+0x01]&0x07)+ 0x40;	// dimmen
-  				}
+  			// Dimmen: Bit 3 Richtung (1=heller), Bit 0-2 Schrittweite aus Parameter
+  			timer_state=0x40;
+  			tmp=ee(para_adr+0x01);
+  			if(objval){	// heller: Schrittweite in Bit 3-5
+  				tmp>>=3;
+  				timer_state=0x48;
+  			}
+  			timer_state|=tmp&0x07;
           }
   		else {		// Taster losgelassen
   			if ((timer_state & 0x50)== 0x40) {		// wenn delaytimer noch laeuft, dann Schalten, also EIS1 telegramm senden
   	//		if (timercnt[pinno]>0x80) {		// wenn delaytimer noch laeuft, dann Schalten, also EIS1 telegramm senden
   		  				objval = read_obj_value(pinno);
-  				switch (eeprom[para_adr]&0x70) {//Bedienkonzept angucken
+  				switch (ee(para_adr)&0x70) {//Bedienkonzept angucken
   				case 0x10:	// zweiflaechen ein
   					objval=1;
   					break;
@@ -138,7 +156,7 @@ void pin_changed(unsigned char pin_no)
   			}
   			else {	// Timer schon abgelaufen (also dimmen), dann beim loslassen stop-telegramm senden
   				tmp=read_obj_value(pinno+8);
-  				if (eeprom[0xD5+(pinnoX4)] & 0x08) {	// ... natuerlich nur wenn parameter dementsprechend
+  				if (ee(0xD5+(pinnoX4)) & 0x08) {	// ... natuerlich nur wenn parameter dementsprechend
   					write_send(pinno+8, tmp & 0x08);		// Stop Telegramm
   				}
   				else write_obj_value(pinno+8,tmp & 0x08);	// auch wenn Stopp Telegramm nicht gesendet wird, Objektwert auf 0 setzen
@@ -155,27 +173,18 @@ void pin_changed(unsigned char pin_no)
         	 * Funktion Jalousie
         	 ****************************/
         	n=0xD8+(pinno*4);
-			para_value=(eeprom[n]&0x30)>>4;//Jalofunktion holen
-			switch (para_value){
-				case 1:		//auf
-					jobj=0;
-				break;
-				case 2:		//ab
-					jobj=1;
-				break;
-				case 3:		//UM
-	    			jobj=read_obj_value(pinno+8)^0x01;//neues Jaloobj invers zum langzeit
-	    		break;
-			}
+			tmp=ee(n)&0x30;//Jalofunktion holen: 0x10 auf, 0x20 ab, 0x30 UM
+			if (tmp==0x30) jobj=read_obj_value(pinno+8)^0x01;//neues Jaloobj invers zum langzeit
+			else if (tmp) jobj=(tmp==0x20);
 			if (st_Flanke){// Taster gedrueckt -> schauen wie lange gehalten
-            	if(eeprom[n]& 0x08){	//wenn Bedienkonzept lang-kurz ()
+            	if(ee(n)& 0x08){	//wenn Bedienkonzept lang-kurz ()
             		//timerbase[pinno]=0;
             		timer_state = jobj+0x80;
             		timercnt[pinno]=0x80;//langzeit in delay_timer SOFORT ausführen
             	}
             	else{								//wenn Bedienkonzept kurz-lang-kurz
 	            	write_send( pinno, jobj);	// Kurzzeit telegramm immer bei Drücken senden
-	    			timercnt[pinno]=0x80+eeprom[0xD6+(pinno*4)];//Faktor Dauer )
+	    			timercnt[pinno]=0x80+ee(0xD6+(pinno*4));//Faktor Dauer )
 	    			timerbase[pinno]=timer_base;
 	    			// Zeit zwischen kurz und langzeit)
 	     			//
@@ -204,14 +213,12 @@ void pin_changed(unsigned char pin_no)
         	para_value=para_value |0x1F;
         	typ=typ|0x04;//kein objoffset zugewiesen,d.h. 8,da mit 8 initialisiert
         	n=0xD5+(pinno*4);
-        	tmp=(((eeprom[n]&0x04)>>2)|(eeprom[n+1]&0x80)>>6);//in tmp steigend fallend reaktion
-        	if (st_Flanke){// Taster gedrueckt       in tmp bit0 steigend, bit1 fallend
-
-        		if(tmp&0x01) write_send( pinno+objoffset, eis5conversion((eeprom[n+2]& para_value),typ));	//wert senden
-        	}//ende steigende Flanke
-    		else {	// Taster losgelassen dimmwert senden
-  			if (tmp>=0x02) write_send( pinno+objoffset, eis5conversion(eeprom[n+tmp]& para_value,typ));
-    		}
+        	tmp=0;//in tmp steigend fallend reaktion
+        	if (ee(n)&0x04) tmp=1;
+        	if (ee(n+1)&0x80) tmp|=2;
+        	if (st_Flanke) tmp=(tmp&0x01)?2:0;	// gedrueckt: Wert n+2 falls steigend aktiv
+        	else if (tmp<0x02) tmp=0;		// losgelassen: Wert n+2 bzw. n+3 falls fallend aktiv
+        	if (tmp) write_send( pinno+objoffset, eis5conversion(ee(n+tmp)& para_value,typ));	//wert senden
          break;
 
          case 0x05:
@@ -219,14 +226,11 @@ void pin_changed(unsigned char pin_no)
     	 * Funktion Wertgeber Lichtszenen
     	 *******************************************/
         	 n=0xD5+(pinno*4);
-        	 para_value=eeprom[n] & 0x0C;
+        	 para_value=ee(n) & 0x0C;
 
-		if (st_Flanke){// Taster gedrueckt
-			if(para_value!=0x04) write_send( pinno,eeprom[n+2]&0x7F );	// Lichtszenennummer senden
-		}
-		else{
-			if(para_value>=0x04) write_send( pinno,eeprom[n+3]&0x7F );	// Lichtszenennummer senden
-		}
+		if (st_Flanke) tmp=(para_value!=0x04)?2:0;
+		else tmp=(para_value>=0x04)?3:0;
+		if (tmp) write_send( pinno,ee(n+tmp)&0x7F );	// Lichtszenennummer senden
 
         break;
 #endif
@@ -237,26 +241,19 @@ void pin_changed(unsigned char pin_no)
         	/*******************************************
         	 * Funktion Impulszaehler
         	 *******************************************/
-        	n=eeprom[0xD5+(pinno*4)];// Parameter Flanke für Zählimpuls
+        	n=ee(0xD5+(pinno*4));// Parameter Flanke für Zählimpuls
         	if (pinno<=1){// pinno 0-1 Zähleingnag
         		if ((n&0x01 && st_Flanke)||(n&0x02 && !st_Flanke)){
-        			if (zaehlervalue[pinno]< 0xFFFF)zaehlervalue[pinno]++;
+        			{ __data unsigned int *zp=&zaehlervalue[pinno]; EA=0; if (++(*zp)==0) *zp=0xFFFF; EA=1; }
         		}
         	}
         	else{ //pinno also grösser 1, bei Impulszähler hier die Syncron eingänge
-        		n=eeprom[0xD5+((pinno-2)*4)];// Parameter Flanke für Zählimpuls
+        		n=ee(0xD5+((pinno-2)*4));// Parameter Flanke für Zählimpuls
         		if ((n&0x04 && st_Flanke)||(n&0x08 && !st_Flanke)){
-        			if (pinno==2){
-        				zaehlervalue[0]=0;//pinno-2 , da die parameter den zählereingangen zugeordnet sind
-        				timercnt[0]=eeprom[0xD6]|0x80;//Torzeit setzen
-        				timerbase[0]=((eeprom[0xF6]&0xF0)>>4)|0x80;
-        			}
-        			else{
-        				zaehlervalue[1]=0;//pinno-2 , da die parameter den zählereingangen zugeordnet sind
-        				timercnt[1]=eeprom[0xD6]|0x80;//Torzeit setzen
-        				timerbase[1]=((eeprom[0xF7]&0x0F))|0x80;
-
-        			}
+        			tmp=(pinno==2)?0:1;	// Sync-Eingang 3 gehoert zu Zaehler 1, Eingang 4 zu Zaehler 2
+        			zset(tmp,0);
+        			timercnt[tmp]=ee(0xD6+(tmp<<2))|0x80;	// Torzeit des jeweiligen Zaehlers (Zaehler 2 nutzte faelschlich 0xD6)
+        			timerbase[tmp]=get_base(0xF6,tmp)|0x80;
         		}
         		n = n & 0xF0;
         		tmp=0;
@@ -275,24 +272,26 @@ void pin_changed(unsigned char pin_no)
         	}
         	break;
         case 10:// ### Schaltzähler ###
-        	n=eeprom[0xD5+(pinno*4)];// Parameter Flanke für Zählimpuls
-            	if ((n&0x01 && st_Flanke)||(n&0x02 && !st_Flanke)){
+        	n=ee(0xD5+(pinno*4));// Parameter Flanke für Zählimpuls
+            	if (pinno<=1 && ((n&0x01 && st_Flanke)||(n&0x02 && !st_Flanke))){	// nur 2 Zaehlerspeicher vorhanden
+            		EA=0;
             		zaehlervalue[pinno]++;// zählwert erhöhen
+            		EA=1;
             		schrittzaehler[pinno]++;// schrittzähler erhöhen
-            		maxzaehler=(eeprom[para_adr +2]<<8) +eeprom[para_adr+3];
+            		maxzaehler=(ee(para_adr +2)<<8) +ee(para_adr+3);
             		tmp=0;
             		if (zaehlervalue[pinno]>=maxzaehler){// wenn zählwert erreicht
             			tmp=(n>>6);// parameter für ausgange 1Bit
             			if (tmp==0x03)tmp= (read_obj_value(pinno)^0x01);//UM
                 		if (tmp==0x02)tmp=0;// AUS
             			write_send(pinno,tmp);// 1Bit objekt senden
-            			send_obj_value(pinno+8);//16Bit objekt senden
+            			send_wait(pinno+8);//16Bit objekt senden
                 		schrittzaehler[pinno]=0;// reset schritt
                 		while(TR1);
-                		zaehlervalue[pinno]=0;// reset Zähler
+                		zset(pinno,0);// reset Zähler
                 	}
-                	if(schrittzaehler[pinno]>=eeprom[para_adr+1]){// wenn schrittzählerwert erreicht
-            			send_obj_value(pinno+8);// 16Bit objekt senden
+                	if(schrittzaehler[pinno]>=ee(para_adr+1)){// wenn schrittzählerwert erreicht
+            			send_wait(pinno+8);// 16Bit objekt senden
                 		schrittzaehler[pinno]=0;		// reset schrittzähler
                 	}
             	}
@@ -304,8 +303,8 @@ void pin_changed(unsigned char pin_no)
     }
 	timerstate[pinno]=timer_state;
   }// end if (debounce)...
-//  IE1=0;	// IRQ 1 Flag zurücksetzen
-//  EX1=1;	// externen Interrupt 1 wieder freigeben
+  else return 0;
+  return 1;
 }
 
 
@@ -317,25 +316,19 @@ void pin_changed(unsigned char pin_no)
 int eis5conversion(unsigned char zahl,unsigned char Typ)
 {
 	unsigned char exp=0;
-	unsigned int wert=0;
-	if (Typ==4){// Helligkeitwert
-		exp=3;// Da kleinster wert 50 lux*100=5000 ==> 5000/8 (exp=3)
-	 	wert=zahl*625;//= 625
+	unsigned int wert;
+	if (Typ==7) return zahl;	// Dimmwert (EIS6, keine Fliesskomma)
+	if (Typ==4){// Helligkeitwert: kleinster Wert 50 lux*100=5000 ==> 5000/8 (exp=3)
+		exp=3;
+		wert=625;
 	}
-	if (Typ==6){// Temperaturwert kleinster wert =1 größter 31
-
-		wert=zahl*100;// Hier reicht uns eine 16bit int var
+	else wert=100;	// Temperaturwert, kleinster Wert 1, groesster 31
+	wert*=zahl;
+	while (wert > 2047){//solange Mantisse groesser 11 Bit
+		wert=wert>>1;// Mantisse /2
+		exp++;// und exponent um 1 erhoehen (ist ein 2^exp)
 	}
-	if (Typ==7){// wenn Dimmwert ( EIS2, also keine Fließkomma)
-		wert=zahl;
-	}
-	else{// fließkomma EIS5 berechnen
-	 		while (wert > 2047){//solange Mantisse größer 11 Bit
-	 			wert=wert>>1;// Mantisse /2
-	 			exp++;// und exponent um 1 erhöhen (ist ein 2^exp)
-	 		}
-	}
- 	return (wert+(exp<<11));// exponent dazu, geht auch bei EIS2 da EXP hier 0 ist.
+	return (wert+((unsigned int)exp<<11));
 }
 #endif
 
@@ -380,11 +373,11 @@ void delay_timer(void)
 			if (timer_state & 0x20){
 
 					schalten(timer_state & 0x01,objno+8);
-					jobj=read_obj_value((objno&0x07)+8);
+					jobj=read_obj_value(objno+8);
 		/*			if(timerbase[objno]<15){
 						schalten(jobj,objno+8);
 					}
-		*/			//timercnt[objno]=(eeprom[0xD6+(objno*4)]&0x7F)+0x80;
+		*/			//timercnt[objno]=(ee(0xD6+(objno*4))&0x7F)+0x80;
 					//schalten(timer_state & 0x01,objno+8);
 					//timerbase[objno]=0;
 					timercnt[objno]=0;
@@ -395,13 +388,13 @@ void delay_timer(void)
 						write_send( objno+8, timer_state & 0x01);	// Langzeit Telegramm senden
 						// *** delay record neu laden für Dauer Lamellenverstellung ***
 
-		    			m = eeprom[0xD7+(objno*4)];	// Faktor Dauer	Lamelle	T2
+		    			m = ee(0xD7+(objno*4));	// Faktor Dauer	Lamelle	T2
 		    			if (m > 3){// wenn lamellenverstellzeit >3 dann zeit sichern und kurztele zwecks stop
 		    				//d.h. bei minimum nach ETS Faktor=3 T2 ist abgeschaltet->kein stop
 		    				//damit kann Jalousie als schalter mit 2 schaltebenen verwendung finden
 
-		    				timerbase[objno]= ((eeprom[0xFA+((objno+1)>>1)]>>(4*((objno&0x01)^0x01)))&0x07);
-		    				jobj=read_obj_value((objno&0x07)+8);
+		    				timerbase[objno]= (get_base(0xFA,objno)&0x07);
+		    				jobj=read_obj_value(objno+8);
 		    				timerstate[objno]= jobj|0x10; // 0x10,0x11 fuer ende T2 (lamellenvestellzeit)
 		    				timercnt[objno]= m + 0x80;
 		    			}
@@ -413,24 +406,24 @@ void delay_timer(void)
 						timerstate[objno]=0; // wenn T2 abgelaufen dann nichts mehr machen
 			break;
 #ifdef dimmer
-			case 0x40:
-				 // 0x4x fuer Dimmer Funktion
-						write_send( objno+8, timer_state );	// Langzeit Telegramm senden
+			case 0x40:	// 0x4x: Langdruck erkannt, Dimmen starten
 						timerstate[objno]|=0x10;
-						timercnt[objno] = eeprom[0xD8+(objno*4)]| 0x80 ;//0xD6 Faktor Telegrammwiederholung
-						timerbase[objno]=(eeprom[0xFA+((objno+1)>>1)]>>(4*((objno&0x01)^0x01)))&0x0F;	//Basis Tele wdg
-			break;
+						timerbase[objno]=get_base(0xFA,objno)&0x0F;	//Basis Tele wdg
+						write_obj_value(objno+8, timer_state);
+						// weiter wie Wiederholung: Telegramm senden, Wiederholtimer setzen
 			case 0x50: // 0x50 Dimmer telegramm wiederholung
-						timercnt[objno] = eeprom[0xD8+(objno*4)]| 0x80 ;//0xD6 Faktor Telegrammwiederholung
-						send_obj_value(objno+8);
+						m=ee(0xD8+(objno*4))&0x7F;	// Faktor Telegrammwiederholung (Bit 7 = Buswiederkehr)
+						timercnt[objno] = m ? (m|0x80) : 0;	// Faktor 0: nicht wiederholen (sonst alle 65ms)
+						send_wait(objno+8);
 			break;
 #endif
 			default:
+			break;
 			}
 #ifdef zaehler
 			if(timer_state==0 && (timerbase[objno]& 0x80)==0x80){//Impulszähler
-        			timercnt[objno]=eeprom[0xD6+(objno)*4]|0x80;//Torzeit setzen;Löschung anfordern
-        			timerbase[objno]=(eeprom[0xF6+((objno+1)>>1)]>>(4*((objno&0x01)^0x01)))|0xC0;
+        			timercnt[objno]=ee(0xD6+(objno)*4)|0x80;//Torzeit setzen;Löschung anfordern
+        			timerbase[objno]=get_base(0xF6,objno)|0xC0;
         			send_obj_value(objno+8);
 			}
 #endif
@@ -444,7 +437,7 @@ void schalten(__bit risefall, unsigned char pinno)	// Schaltbefehl senden
 {
 	unsigned char func,sendval=0;
 
-		func=eeprom[0xD7+(pinno & 0x07)*4]; //0xD7
+		func=ee(0xD7+(pinno & 0x07)*4); //0xD7
 		if (pinno>=8)func=func>>4;			// wenn 2. Schaltobjekt dann obere 4 bit
 		if (risefall) func=(func>>2);		// Funktion bei steigender Flanke obere 2 bit
 		func=func&0x03;					// Funktion maskieren
@@ -487,14 +480,14 @@ void write_value_req(unsigned char objno)		// Objekt-Wert setzen gemäß empfangen
 {
 	unsigned char para_value,tmp;
 	unsigned char objtype;
-    objtype=eeprom[eeprom[COMMSTABPTR]+objno+objno+objno+4];
+    objtype=read_objtype(objno);
     				if (objno<16) {					// Status der Eingangsobjekte 0-15
 #ifdef zaehler
-    					if (objtype<=6){
-	    					write_obj_value(objno,telegramm[7]& 0x3F); //bit 6+7 löschen (0x40,0x80)
-	    				}
-	    				if (objtype==7)write_obj_value(objno,telegramm[8]);
-	    				if (objtype==8)write_obj_value(objno,telegramm[9]+(telegramm[8]<<8));
+					if (objtype<=8){
+						tmp=telegramm[8];
+						if (objtype==8) write_obj_value(objno,telegramm[9]+(tmp<<8));
+						else write_obj_value(objno,(objtype==7)?tmp:(telegramm[7]& 0x3F)); //bit 6+7 loeschen (0x40,0x80)
+					}
 #else
     					write_obj_value(objno,telegramm[7]& 0x3F); //bit 6+7 löschen (0x40,0x80)
 #endif
@@ -503,7 +496,7 @@ void write_value_req(unsigned char objno)		// Objekt-Wert setzen gemäß empfangen
     					tmp=telegramm[7]& 0x01;
     					if (read_obj_value(objno)^tmp) {// nur wenn sich Objekt geändert hat
 	    					write_obj_value(objno,tmp);// objekt sichern
-	    					para_value= (eeprom[0xD5+((objno & 0x07)*4)]&0x03);
+	    					para_value= (ee(0xD5+((objno & 0x07)*4))&0x03);
 	    					tmp = tmp ^ ((para_value) & 0x01);//bei 'nicht invertieren' invertieren,weil wir invertiert abfragen :-(
 	    					if (para_value){			// wenn eine sperre aktiviert parametriert ist
 	    						if(tmp){		//nicht gesperrt(invertierte Abfrage)
@@ -526,10 +519,13 @@ void sperren (unsigned char obj,unsigned char freigabe)
 	//__bit sending ;
 	//sending=1;
 	unsigned char sendobj=255;//obj=obj & 0x07;
-	switch ((eeprom[0xCE+(obj>>1)] >> ((obj & 0x01)*4)) & 0x0F){// Funtion des zugehörigen Eingangs
+	unsigned char lp=ee(0xD5+(obj*4));
+	if (!freigabe) lp>>=2;
+	lp&=0x0C;
+	switch (get_func(obj)){// Funtion des zugehörigen Eingangs
 	case 0x01:// funktion Schalten sperren
 		sendobj=obj;
-		switch ((eeprom[0xD5+(obj*4)]>>((freigabe^0x01)*2))&0x0C){
+		switch (lp){
 
 			case 0x04:		//EIN
 				objval=1;
@@ -556,11 +552,11 @@ void sperren (unsigned char obj,unsigned char freigabe)
 		objval = read_obj_value(obj);
 		sendobj=obj;
 		if (freigabe){		// Ende Sperre
-			if (eeprom[0xD5+(obj*4)]&0x80) objval=0;
+			if (ee(0xD5+(obj*4))&0x80) objval=0;
 			else sendobj=255;
 		}
 		else{				// Beginn Sperre
-			switch (eeprom[0xD5+(obj*4)+1]& 0xC0) {//Bedienkonzept angucken
+			switch (ee(0xD5+(obj*4)+1)& 0xC0) {//Bedienkonzept angucken
 			case 0x40:	// zweiflaechen ein
 				objval=1;
 				break;
@@ -579,7 +575,7 @@ void sperren (unsigned char obj,unsigned char freigabe)
 	break;
 	case 0x03:// Funktion Jalousie - Sperren
 		sendobj=obj+8;
-		switch ((eeprom[0xD5+(obj*4)]>>((freigabe^0x01)*2))&0x0C){
+		switch (lp){
 			case 0x04:		//ab
 				objval=0;
 			break;
@@ -597,7 +593,7 @@ void sperren (unsigned char obj,unsigned char freigabe)
 	}// Ende switch funktion
 	if(sendobj<=16){
 		write_obj_value(sendobj,objval);
-		while(!send_obj_value(sendobj));
+		send_wait(sendobj);
 	}
 
 }// End function
@@ -618,10 +614,15 @@ void read_value_req(unsigned char objno)
 }
 
 
+void send_wait(unsigned char objno)	// Objekt senden, bei vollem Sendepuffer warten statt verwerfen
+{
+	while(!send_obj_value(objno));
+}
+
 void (write_send)(unsigned char objno,unsigned int value){
 
 	write_obj_value(objno,value);
-	send_obj_value(objno);
+	send_wait(objno);
 }
 
 
@@ -636,31 +637,25 @@ void bus_return(void){
 		  timercnt[n]=0;// alle timer ausschalten
 		  objectvalue_l[n]=0;
 		  objectvalue_h[n]=0;
-		  switch ((eeprom[0xCE+(n>>1)] >> ((n & 0x01)*4)) & 0x0F)	// Funktion des objektes
+		  switch (get_func(n))	// Funktion des objektes
 			{
 			case 0x01:// schalten
 			timerstate[n]=0;
 			case 0x03:// Jalousie
 		//  case 0x04:// Wertgeber(lichtszene)
-				switch(eeprom[0xD5+(n*4)]&0xC0){
-				case 0x40:
-					objval=1;
-					senden=1;
-				break;
-				case 0x80:
-					objval=0;
-					senden=1;
-				break;
-				case 0xC0:
-					portbuffer ^= (0x01<<n);//Bit im portbuffer invertieren, löst eine Flanke aus
+				senden=ee(0xD5+(n*4))&0xC0;
+				if (senden==0xC0) {
+					portbuffer ^= bitmask_1[n];//Bit im portbuffer invertieren, loest eine Flanke aus
+					senden=0;
 				}
+				else objval=(senden==0x40);	// 0x40=EIN, 0x80=AUS, 0=nichts senden
 			break;
 			case 0x02://dimmen austele
-				if(eeprom[0xD7+(n*4)]&0x80){
+				if(ee(0xD7+(n*4))&0x80){
 					objval=0;
 					senden=1;
 					}
-				if(eeprom[0xD8+(n*4)]&0x80){
+				if(ee(0xD8+(n*4))&0x80){
 					objval=1;
 					senden=1;
 				//ansonsten nichts tun !
@@ -676,9 +671,9 @@ void bus_return(void){
 	  		}
 		if (senden){
 			write_obj_value(n,objval);// eis1, kein selftele, speichern ja
-			while(!send_obj_value(n));
+			send_wait(n);
 		}
-		if((eeprom[0xD5+(n*4)]& 0x03)==2){ //bei invertierter Sperre Sperrobjekt setzen.
+		if((ee(0xD5+(n*4))& 0x03)==2){ //bei invertierter Sperre Sperrobjekt setzen.
 			Sperre |= bitmask_1[n];
 		}
 		else{
@@ -687,11 +682,18 @@ void bus_return(void){
 	  }
 }
 #ifdef zaehler
-unsigned long read_obj_value(unsigned char objno)
+void zset(unsigned char i, unsigned int v)	// Zaehlerwert atomar setzen (Interrupt liest ihn beim Senden)
 {
-	unsigned long objvalue=0;
+	EA=0;
+	zaehlervalue[i]=v;
+	EA=1;
+}
+
+objval_t read_obj_value(unsigned char objno) LIB_REENTRANT
+{
+	unsigned int objvalue=0;
 	unsigned char objtype;
-	objtype=eeprom[eeprom[COMMSTABPTR]+objno+objno+objno+4];
+	objtype=read_objtype(objno);
 
 	if (objno <= 15) {	// wenn objno <= anzahl objekte
 		if (objtype>=8){// bei 16bit
@@ -701,7 +703,7 @@ unsigned long read_obj_value(unsigned char objno)
 				objvalue+=(objectvalue_l[objno&0x07]);
 			}
 		}
-		else objvalue = objectvalue_l[objno]&(0xFF>>(7-objtype));
+		else objvalue = objectvalue_l[objno]&objmask[objtype&0x07];
 	}
 	else {// also >15
 		objvalue=(Sperre>>(objno-16))&0x01;
@@ -712,16 +714,16 @@ unsigned long read_obj_value(unsigned char objno)
 
 
 
-void write_obj_value(unsigned char objno,long objvalue)
+void write_obj_value(unsigned char objno,unsigned int objvalue)
 {
 	unsigned char objtype;
 
-	objtype=eeprom[eeprom[COMMSTABPTR]+objno+objno+objno+4];
+	objtype=read_objtype(objno);
 
 	if (objno <= 15) {	// wenn objno <= anzahl objekte
 		if (objtype>=8){
 			//objno &= 0x07;
-			if (objno>=8 && objno<=9)zaehlervalue[objno&0x01]=objvalue ;
+			if (objno>=8 && objno<=9)zset(objno&0x01,objvalue);
 			else{
 				objectvalue_h[objno&0x07]=(objvalue>>8);
 				objectvalue_l[objno&0x07]=objvalue & 0xFF;
@@ -737,18 +739,18 @@ void write_obj_value(unsigned char objno,long objvalue)
 #else
 
 
-unsigned long read_obj_value(unsigned char objno)
+objval_t read_obj_value(unsigned char objno) LIB_REENTRANT
 {
-	unsigned long objvalue=0;
+	unsigned int objvalue=0;
 	unsigned char objtype;
-	objtype=eeprom[eeprom[COMMSTABPTR]+objno+objno+objno+4];
+	objtype=read_objtype(objno);
 
 	if (objno <= 15) {	// wenn objno <= anzahl objekte
 		if (objtype>=8){// bei 16bit
 			objvalue=objectvalue_h[objno&0x07]<<8;
 			objvalue+=(objectvalue_l[objno&0x07]);//objvalue=objvalue<<8;
 		}
-		else objvalue = objectvalue_l[objno]&(0xFF>>(7-objtype));
+		else objvalue = objectvalue_l[objno]&objmask[objtype&0x07];
 	}
 	else {// also >15
 		objvalue=(Sperre>>(objno-16))&0x01;
@@ -758,11 +760,11 @@ unsigned long read_obj_value(unsigned char objno)
 
 
 
-void write_obj_value(unsigned char objno,long objvalue)
+void write_obj_value(unsigned char objno,unsigned int objvalue)
 {
 	unsigned char objtype;
 
-	objtype=eeprom[eeprom[COMMSTABPTR]+objno+objno+objno+4];
+	objtype=read_objtype(objno);
 
 	if (objno <= 15) {	// wenn objno <= anzahl objekte
 		if (objtype>=8){

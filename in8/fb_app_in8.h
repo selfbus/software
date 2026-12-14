@@ -16,7 +16,11 @@
 #ifndef FB_APP_IN8
 #define FB_APP_IN8
 
+// Terminal (RS232, Kalibrierung des RC-Oszillators ueber trimsave).
+// Mit SDCC >= 4 passen die Vollvarianten (TYPE 0x0E/0x0F) sonst nicht in den Flash.
+#if !defined(SDCC) || SDCC < 400 || TYPE < 0x0E
 #define terminal
+#endif
 //#define debugmode
 #include  "../com/debug.h"
 #ifdef LPC936
@@ -34,7 +38,7 @@
 #define TIMERANZ		0x09	// timeranzahl (17)
 #define PROTTIMER		TIMERANZ-1// PROTTIMER ist stets der letzte timer(0-7user,8prot,Gesmatzahl=9)
 
-#define VERSION 12
+#define VERSION 13
 //#define TYPE    0x02  // define here if not done by build configuration
 
 #if TYPE == 1
@@ -92,6 +96,17 @@
 # define wertgeber
 # define zaehler
 # define zykls
+#elif TYPE == 0x0E
+# define wertgeber
+# define zaehler
+# define dimmer
+# define zykls
+#elif TYPE == 0x0F
+# define IN8_2TE
+# define wertgeber
+# define zaehler
+# define dimmer
+# define zykls
 #else
 # error "ungültiger TYPE"
 #endif
@@ -106,11 +121,13 @@
 
 extern unsigned char portbuffer,p0h;	// Zwischenspeicherung der Portzustände
 extern unsigned char blocked;	// Sperrobjekte
-extern unsigned char timerbase[TIMERANZ];// Speicherplatz für die Zeitbasis
-extern unsigned char timercnt[TIMERANZ];// speicherplatz für den timercounter und 1 status bit
-extern unsigned char timerstate[TIMERANZ];//
+extern __idata unsigned char timerbase[TIMERANZ];// Speicherplatz für die Zeitbasis
+extern __idata unsigned char timercnt[TIMERANZ];// speicherplatz für den timercounter und 1 status bit
+extern __idata unsigned char timerstate[TIMERANZ];//
 extern unsigned int  __at (0x19) zaehlervalue[2];
-void pin_changed(unsigned char pinno);
+unsigned char pin_changed(unsigned char pinno);
+unsigned char get_func(unsigned char n);
+unsigned char get_base(unsigned char adr, unsigned char n);
 void schalten(__bit risefall, unsigned char pinno);	// Schaltbefehl senden
 unsigned char pin_function(unsigned char pinno);	// Funktion des Eingangs ermitteln
 unsigned char debounce(unsigned char pinno);		// Entprellzeit abwarten und prüfen
@@ -121,10 +138,12 @@ int eis5conversion(unsigned char zahl,unsigned char typ);
 void delay_timer(void);
 //void write_value_req(void);
 void sperren(unsigned char objno,unsigned char freigabe);
-unsigned long read_obj_value(unsigned char objno);
-void write_obj_value(unsigned char objno,long objvalue);
+objval_t read_obj_value(unsigned char objno) LIB_REENTRANT;
+void write_obj_value(unsigned char objno,unsigned int objvalue);
 //void read_value_req(void);
 void write_send(unsigned char objno,unsigned int objval);
+void send_wait(unsigned char objno);
+void zset(unsigned char i, unsigned int v);
 
 void send_value(unsigned char type, unsigned char objno, int sval);
 void restart_app(void);		// Alle Applikations-Parameter zurücksetzen
