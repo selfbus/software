@@ -23,8 +23,11 @@ unsigned char conh, conl;   // bei bestehender Verbindung phys. Adresse des Komm
 unsigned char pcount;       // Paketzaehler, Gruppenadresszaehler
 unsigned char mem_length, mem_adrh, mem_adrl, senders_pcount;   // laenge bei memory_read_request
 
-unsigned char telegramm[23];
-unsigned char tx_buffer[8];     // Ringspeicher fuer zu sendende Telegramme
+LIB_IDATA unsigned char telegramm[23];
+LIB_IDATA unsigned char tx_buffer[8];     // Ringspeicher fuer zu sendende Telegramme
+#ifdef LIB_SENDGA_TABLE
+__idata unsigned char send_gapos[32];     // Sende-GA (Position in GA-Tabelle) je Objekt, 0xFE = keine
+#endif
 unsigned char telpos;           // Zeiger auf naechste Position im Array Telegramm
 unsigned char cs;               // checksum
 unsigned char fbrx_byte, fb_pattern;
@@ -95,10 +98,10 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
 
         unsigned char objno=tx_buffer[tx_nextsend];
         __bit build_ok=0;
-        unsigned long objvalue;
-        unsigned int gapos=0xFE;
+        objval_t objvalue;
+        unsigned char gapos=0xFE;
         unsigned char objtype=0;
-        unsigned char n, length, asspos;
+        unsigned char n, length;
         __bit type, repeatflag;
 
         repeatflag=objno&0x20;
@@ -109,31 +112,39 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
 
                 objvalue=read_obj_value(objno);     // Objektwert lesen
 
-                // Adresse in der Assoziationstabelle suchen
-                asspos=eeprom[ASSOCTABPTR]+1+2*objno;
-                if(eeprom[asspos+1]==objno) gapos=eeprom[asspos];
+#ifdef LIB_SENDGA_TABLE
+                // Sende-Gruppenadresse = erste Zuordnung des Objekts in der Assoziationstabelle,
+                // vorberechnet in init_send_gapos() (Suche hier im Interrupt waere zu langsam)
+                gapos=send_gapos[objno];
+#else
+                // Adresse in der Assoziationstabelle suchen (nur Eintrag Nummer objno)
+                n=eeprom[ASSOCTABPTR]+1+2*objno;
+                if(ee(n+1)==objno) gapos=ee(n);
+#endif
 
                 if (gapos!=0xFE) // wenn keine Gruppenadresse hinterlegt nix tun
                 {
                     n=eeprom[COMMSTABPTR]+objno+objno+objno+3;  // Adresse obj flags für Priorität holen
 
-                    telegramm[0]=0xB0 |((eeprom[n]&0x03)<< 2);  // die prio ins erste Byte des tele einfügen
+                    telegramm[0]=0xB0 |((ee(n)&0x03)<< 2);  // die prio ins erste Byte des tele einfügen
                     telegramm[1]=eeprom[ADDRTAB+1];
                     telegramm[2]=eeprom[ADDRTAB+2];
-                    telegramm[3]=eeprom[ADDRTAB+1+gapos*2];
-                    telegramm[4]=eeprom[ADDRTAB+2+gapos*2];
+                    telegramm[3]=ee(ADDRTAB+1+gapos*2);
+                    telegramm[4]=ee(ADDRTAB+2+gapos*2);
                     telegramm[6]=0x00;
                     if (type) telegramm[7]=0x40;    // read_value_response Telegramm (angefordert)
                     else telegramm[7]=0x80;         // write_value_request Telegramm (nicht angefordert)
 
-                    objtype=eeprom[n+1];            // eine Adresse höher ist objecttype
+                    objtype=ee(n+1);            // eine Adresse höher ist objecttype
 
                     if(objtype>6) length=objtype-5; else length=1;
                     telegramm[5]=0xE0+length;
                     if (length>1) telegramm[length+6]=objvalue; else telegramm[7]+=(objvalue&0x3F);
                     if (length>2) telegramm[length+5]=objvalue>>8;
+#ifndef LIB_OBJVAL_16BIT
                     if (length>3) telegramm[length+4]=objvalue>>16;
                     if (length>4) telegramm[length+3]=objvalue>>24;
+#endif
                     // length 6..8..10..14 nicht unterstuetzt
                     build_ok=1;
                 }
@@ -171,7 +182,7 @@ void T1_int(void) __interrupt (3)   // Timer 1 Interrupt
                             telegramm[n+10]=0;//userram[mem_adrl+n];
                             if(mem_adrl+n==0x60) telegramm[n+10]=status60;  // ausser bei 0x60
                         }
-                        else telegramm[n+10]=eeprom[mem_adrl+n];//else if (mem_adrh==1)
+                        else telegramm[n+10]=ee(mem_adrl+n);//else if (mem_adrh==1)
                         //else telegramm[n+10]=RAM[mem_adrl+n];
                     }
                     telegramm[5]=mem_length+0x63;       // DRL (Anzahl Bytes + 3)
@@ -506,7 +517,7 @@ void init_tx(void)      // Checksum des Telegramms berechnen und Senden initiier
 
 
 // ermittelt die Position einer GA in der GA-Tabelle, 0xFF falls nicht gefunden
-unsigned char gapos_in_gat(unsigned char gah, unsigned char gal)
+unsigned char gapos_in_gat(unsigned char gah, unsigned char gal) LIB_REENTRANT
 {
     unsigned char ga_position,n;
 
@@ -608,15 +619,17 @@ void process_tel(void)
                             //write_memory();
                             {
                                 ab=telegramm[7]&0x0F;       // Anzahl Bytes
+                                if ((unsigned char)(ab+3) > (telegramm[5]&0x0F)) ab=0;  // mehr Bytes angegeben als im Telegramm: nichts schreiben
 
                                 while(fb_state!=0);         // warten falls noch gesendet wird
 
                                 EA=0;
                                 START_WRITECYCLE;           // load command, leert das pageregister
                                 for(n=0;n<ab;n++) {
+                                    unsigned char adr=telegramm[9]+n;
                                     if(telegramm[8]==0)
                                     {
-                                        if((telegramm[9]+n)==0x60) status60=telegramm[10+n];
+                                        if(adr==0x60) status60=telegramm[10+n];
                                     }
                                 #ifdef LOCK_VD_VERSION      // Lock Firmware to specified VD Version
                                     #warning VD Version Lock is active!
@@ -627,9 +640,9 @@ void process_tel(void)
                                 #else
                                     else
                                 #endif
-                                    WRITE_BYTE(telegramm[8],telegramm[9]+n,telegramm[n+10]);
+                                    WRITE_BYTE(telegramm[8],adr,telegramm[n+10]);
 
-                                    if ((((telegramm[9]+n)&0x3F)==0x3F) && n!=(ab-1)) {     // Ende des 64-Byte Pageregisters, also zwischendurch flashen
+                                    if (((adr&0x3F)==0x3F) && n!=(ab-1)) {     // Ende des 64-Byte Pageregisters, also zwischendurch flashen
                                         STOP_WRITECYCLE;    // write command, schreibt pageregister ins flash und versetzt CPU in idle fuer 4ms
                                         START_WRITECYCLE;   // load command, leert das pageregister
                                     }
@@ -677,6 +690,9 @@ void process_tel(void)
                 case DISCONNECT_PDU:    // 10000001 xxxxxxxx
                     if(conh==telegramm[1] && conl==telegramm[2] )   {   // nur abbauen, wenn verbunden und Anforderung vom Verbindungspartner, kein ACK senden
                         connected=0;
+#ifdef LIB_SENDGA_TABLE
+                        init_send_gapos();  // Assoziationstabelle koennte neu programmiert sein
+#endif
                     }
                     break;
 
@@ -699,7 +715,7 @@ void process_tel(void)
             if (gapos != 0xFF)
             {
                 atp = eeprom[ASSOCTABPTR];      // Association Table Pointer
-                assmax = atp + eeprom[atp] * 2; // Erster Eintrag = Anzahl Eintraege
+                assmax = atp + ee(atp) * 2; // Erster Eintrag = Anzahl Eintraege
 
                 // Schleife ueber alle Eintraege in der Ass-Table, denn es koennten mehrere Objekte
                 // der gleichen Gruppenadresse zugeordnet sein.
@@ -707,9 +723,9 @@ void process_tel(void)
                 {
                     // Erste GA-Position aus ASS Tabelle lesen
                     // Wenn Positionsnummer uebereinstimmt dann behandeln
-                    if (gapos == eeprom[asspos])
+                    if (gapos == ee(asspos))
                     {
-                        objno = eeprom[asspos + 1];      // Objektnummer
+                        objno = ee(asspos + 1);      // Objektnummer
                         objflags = read_objflags(objno); // Objekt Flags lesen
 
                         // Objektwerte schreiben (zB. EISx)     00000000 10xxxxxx
@@ -781,10 +797,20 @@ void set_pa(void)
 
 
 
+unsigned char ee(unsigned char adr) __reentrant
+{
+    return eeprom[adr];
+}
+
+unsigned char read_objtype(unsigned char objno)
+{
+    return(ee(eeprom[COMMSTABPTR]+4+objno+objno+objno));
+}
+
 unsigned char read_objflags(unsigned char objno)
 {
 //  return(eeprom[eeprom[COMMSTABPTR]+3+3*objno]);
-    return(eeprom[eeprom[COMMSTABPTR]+3+objno+objno+objno]);
+    return(ee(eeprom[COMMSTABPTR]+3+objno+objno+objno));
 }
 
 
@@ -798,14 +824,14 @@ unsigned char find_first_objno(unsigned char gah, unsigned char gal)
     gaposgat=gapos_in_gat(gah,gal);
 
     atp=eeprom[ASSOCTABPTR];    // Pointer auf Assoziationstabelle
-    assmax=eeprom[atp];         // Anzahl Assoziationen
+    assmax=ee(atp);         // Anzahl Assoziationen
     if (gaposgat!=0xFF) {       // falls Gruppenadresse nicht vorhanden
         n=0;
         asspos=atp+1;
         while(n<assmax) {       // Schleife ueber Assoziationstabelle
-            gaposass=eeprom[asspos];
+            gaposass=ee(asspos);
             if(gaposgat==gaposass) {
-                objno=eeprom[asspos+1];
+                objno=ee(asspos+1);
                 n=assmax;
             }
             n++;
@@ -869,5 +895,29 @@ void restart_hw(void)
     pcount=0;       // Paketzaehler initialisieren
     inc_pcount=0;
     connected=0;    // keine Verbindung
+#ifdef LIB_SENDGA_TABLE
+    init_send_gapos();
+#endif
     init_rx();      // Empfang initialisieren
 }
+
+
+#ifdef LIB_SENDGA_TABLE
+// Sende-GA je Objekt aus der Assoziationstabelle bestimmen: die erste Zuordnung
+// eines Objekts ist seine Sende-Adresse. Rueckwaerts laufen, damit die erste gewinnt.
+void init_send_gapos(void)
+{
+    unsigned char p, i, objno;
+
+    for (i=0;i<32;i++) send_gapos[i]=0xFE;
+    p=eeprom[ASSOCTABPTR];
+    i=ee(p);                        // Anzahl Eintraege
+    if (i==0xFF) return;            // nicht programmiert
+    p+=i+i+1;                       // hinter letzten Eintrag
+    while (i--) {
+        p-=2;                       // Eintrag: GA-Position, Objektnummer
+        objno=ee(p+1);
+        if (objno<32) send_gapos[objno]=ee(p);
+    }
+}
+#endif
