@@ -76,6 +76,13 @@
 * 	3.39	LIB 1.55 initiale PA jetzt 15.15.255
 * 	3.40    EEPROM Default Werte werden in Release Builds nicht mehr bei jedem Neustart geflasht, LIB 1.56
 * 	3.41    Update auf Lib 1.58
+* 	3.42    Rueckmeldung/Lese-Antwort an die erste zugeordnete GA (lib LIB_SENDGA_TABLE),
+* 			Objektwerte nach Busspannungswiederkehr und Handbedienung korrekt,
+* 			UND mit Rueckfuehrung, Sperre beachtet Oeffnerbetrieb,
+* 			Zusatzfunktion ohne Ausgang schreibt nicht mehr in fremden Speicher,
+* 			Portzustand im Ringspeicher (Flash-Verschleiss, Kollision mit Assoziationstabelle),
+* 			Nulldurchgang flankengetriggert mit Zeitueberschreitung, SPI-Ruecklesen max. 5 Versuche,
+* 			out4 bistabil (SPI) Bitzuordnung korrigiert, Bau per build.sh
  TODO
 
 * @todo:
@@ -123,7 +130,7 @@
 		#endif
 	#endif
 #endif
-#define VERSION 41
+#define VERSION 42
 
 unsigned char __at (0x00) RAM[00];
 
@@ -161,6 +168,9 @@ void main(void)
 	static __code unsigned char __at (0x1BFE) phisave={16};
 #endif
 	unsigned char rm_count=0;
+#ifdef zeroswitch
+	unsigned char zc_timeout=0;
+#endif
 	__bit wduf;
 	__bit tastergetoggelt=0;
 	__bit bus_activ=0;
@@ -193,7 +203,8 @@ void main(void)
 	WATCHDOG_INIT
 	WATCHDOG_START
 	restart_app();							// Anwendungsspezifische Einstellungen zuruecksetzen
-	if(!wduf)bus_return();							// Aktionen bei Busspannungswiederkehr
+	if(!wduf)bus_return();
+	else portsave_init();					// nach Watchdog-Reset nur Position im Ringspeicher bestimmen							// Aktionen bei Busspannungswiederkehr
 
 #ifndef DEBUG_MODE
 	RS_INIT_600
@@ -224,6 +235,12 @@ void main(void)
 				RTCCON=0x61;		// RTC  Flag löschen
 #ifdef HAND
 				handbedienung();    // alle 16ms
+#endif
+#ifdef zeroswitch
+				if (EX0) {						// wartet auf Nulldurchgang
+					if (++zc_timeout>3) IE0=1;	// kein Nulldurchgangssignal: nach ca. 50ms ohne Synchronisation schalten
+				}
+				else zc_timeout=0;
 #endif
 				timer_precounter++;
 				if((timer_precounter&0x03)==3)
@@ -292,10 +309,8 @@ void main(void)
 			// portbuffer flashen, Abbruch durch ext-int wird akzeptiert und später neu probiert
 			// T1-int wird solange abgeschaltet,
 
-			if (fb_state==0 && (TH1<0XC0) && (!wait_for_ack)&& portbuffer!=eeprom[PORTSAVE]) {
-				START_WRITECYCLE;
-				WRITE_BYTE(0x01,PORTSAVE,portbuffer);
-				STOP_WRITECYCLE;
+			if (fb_state==0 && (TH1<0XC0) && (!wait_for_ack)&& portbuffer!=psring[1+2*ps_pos]) {
+				portsave_write(portbuffer);
 			}
 
 		}// end if(APPLICATION RUN..
