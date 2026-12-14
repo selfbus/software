@@ -1,4 +1,4 @@
-# in8 bauen (ab Version 3.13)
+# in8 bauen (ab Version 3.14)
 
 Die Firmware wird mit `build.sh` gebaut. Das Skript kompiliert die `lib_lpc922`
 aus dem Quelltext mit und baut **ohne `--stack-auto`**. Die vorgebaute
@@ -10,9 +10,9 @@ mehr zu dieser Firmware.
 ./build.sh 0x0E 0x11  # nur bestimmte Typen
 ```
 
-Ergebnis: `build/in8_<TYPE>.hex`. Der Code darf bis 0x1CBF reichen, sonst bricht der Linker ab.
+Ergebnis: `build/in8_<TYPE>.hex`. Der Code darf bis 0x1CFF reichen, sonst bricht der Linker ab.
 Die userram-Seite ab 0x1C00 wird im Betrieb nicht beschrieben (die lib schreibt nur 0x00xx und
-0x01xx), die Seite 0x1CC0–0x1CFF mit dem Kalibrierwert bleibt frei.
+0x01xx). Ab 3.14 gibt es keinen Kalibrierwert (Terminal) mehr.
 
 ## Compiler
 
@@ -37,14 +37,14 @@ nach der eingestellten Verzögerung. In der ETS steht dabei weiterhin „zyklisc
 
 | TYPE | Hardware  | Schalten           | Release-Datei            | Größe  |
 | ---- | --------- | ------------------ | ------------------------ | ------ |
-| 0x0E | 4TE       | zyklisch senden    | `in8_4wzdyE-3.13.hex`      | 7299 B |
-| 0x0F | 2TE       | zyklisch senden    | `in8_2wzdyF-3.13.hex`      | 7359 B |
-| 0x10 | 4TE (in4) | zyklisch senden    | `in8_4_4io_wzdy10-3.13.hex` | 7299 B |
-| 0x11 | 4TE       | 2. Schaltebene     | `in8_4wzd_11-3.13.hex`     | 7253 B |
-| 0x12 | 2TE       | 2. Schaltebene     | `in8_2wzd_12-3.13.hex`     | 7321 B |
-| 0x13 | 4TE (in4) | 2. Schaltebene     | `in8_4_4io_wzd_13-3.13.hex` | 7253 B |
+| 0x0E | 4TE       | zyklisch senden    | `in8_4wzdyE-3.14.hex`      | 7347 B |
+| 0x0F | 2TE       | zyklisch senden    | `in8_2wzdyF-3.14.hex`      | 7411 B |
+| 0x10 | 4TE (in4) | zyklisch senden    | `in8_4_4io_wzdy10-3.14.hex` | 7347 B |
+| 0x11 | 4TE       | 2. Schaltebene     | `in8_4wzd_11-3.14.hex`     | 7263 B |
+| 0x12 | 2TE       | 2. Schaltebene     | `in8_2wzd_12-3.14.hex`     | 7331 B |
+| 0x13 | 4TE (in4) | 2. Schaltebene     | `in8_4_4io_wzd_13-3.14.hex` | 7263 B |
 
-Größen mit SDCC 3.1.0, verfügbar sind 7360 B. Die bisherigen Teilvarianten 1–0x0D
+Größen mit SDCC 3.1.0, verfügbar sind 7424 B. Die bisherigen Teilvarianten 1–0x0D
 gibt es ab 3.13 nicht mehr, sie liegen in den älteren Release-Ordnern.
 
 ## Schalter der lib_lpc922
@@ -56,8 +56,30 @@ die lib wie bisher, andere Geräte sind also nicht betroffen.
 | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `LIB_NO_ADC_RESPONSE` | keine Antwort auf ADC-Read der ETS (spart ca. 73 B)                                                              |
 | `LIB_OBJVAL_16BIT`    | `read_obj_value()` liefert 16 statt 32 Bit                                                                       |
-| `LIB_NO_STACK_AUTO`   | Funktionen, die auch der Interrupt nutzt, sind reentrant; Puffer liegen im idata                                 |
+| `LIB_NO_STACK_AUTO`   | Funktionen, die auch der Interrupt nutzt, sind reentrant                                                         |
 | `LIB_SENDGA_TABLE`    | Sende-GA = erste Zuordnung des Objekts in der Assoziationstabelle (bisher wurde nur Eintrag Nr. `objno` geprüft) |
+
+## Änderungen in 3.14
+
+- lib nach KNX-Spec (Transportschicht Style 3, TP1-Sicherungsschicht):
+  - Folgenummern werden geprüft: Wiederholung → nur T_ACK, falsche Nummer → T_NAK,
+    Daten von fremden Absendern werden ignoriert. T_NAK hat jetzt den richtigen Wert 0xC3.
+  - Eigene Antworten zählen die Folgenummer erst beim T_ACK der Gegenseite hoch; ohne
+    T_ACK nach 3 s bis zu 3 Wiederholungen, dann Abbau. Verbindungs-Timeout 6 s
+    (`tl_tick()` alle 65 ms, auch im laufenden Betrieb).
+  - Fremder Verbindungsaufbau während offener Verbindung → T_Disconnect an den Absender.
+  - NACK nur noch, wenn das Gerät adressiert ist; Paritätsfehler → NACK am Telegrammende.
+  - BUSY und NAK+BUSY werden erkannt (Wiederholung nach 150 Bitzeiten); Busfrei-Zeit 53 statt ca. 79 Bitzeiten.
+  - Wiederholte Telegramme (Repeat-Flag) werden nur quittiert, nicht ein zweites Mal ausgeführt.
+  - Memory-Read mit mehr als 12 Byte oder unzulässiger Adresse → Antwort mit Anzahl 0
+    (bisher Pufferüberlauf).
+  - A_Restart erst nach gesendetem T_ACK, auch verbindungslos; unbekannte Dienste werden quittiert;
+    DeviceDescriptor-Typ ≠ 0 → „nicht unterstützt“; 7-Bit-Objekte nicht mehr abgeschnitten.
+- Terminal und RC-Kalibrierung entfernt (Platz für die lib), Code-Grenze 0x1D00.
+- Lichtszenennebenstelle mit Speicherfunktion: nur noch Abruf der Szene (Platz);
+  Speichern per langem Druck entfällt wieder.
+
+**Noch nicht auf Hardware getestet.**
 
 ## Änderungen in 3.13
 

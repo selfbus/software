@@ -32,6 +32,9 @@
 //                      Zaehlerwerte atomar, Sende-GA ueber Assoziationstabelle (lib)
 //                      Abgleich mit Jung-Applikation 2118 (Sperre, Jalousie, zyklisch, Dimm-Wiederholung,
 //                      Wertgeber, Schaltzaehler), Lichtszene mit Speicherfunktion
+//              3.14    lib nach KNX-Spec (Transportschicht mit Folgenummern, T_ACK/T_NAK, Timeouts,
+//                      NACK nur wenn adressiert, BUSY, Wiederholungen, Memory-Read max. 12 Byte),
+//                      Kalibrierung/Terminal entfernt, Lichtszene nur noch Abruf (Platz)
 
 
 #include "fb_app_in8.h"
@@ -57,7 +60,10 @@ void main(void)
 {
 	unsigned char n,cmd,tasterpegel=0;
 	signed char cal;
-	static __code signed char __at 0x1CFF trimsave;  unsigned int base;
+#ifdef terminal
+	static __code signed char __at 0x1CFF trimsave;
+#endif
+	unsigned int base;
 
 	unsigned char pin=0;
 #ifdef zykls
@@ -84,8 +90,10 @@ void main(void)
 	restart_hw();				// Hardware zurücksetzen
 		// serielle Schnittstelle initialisieren
 #ifndef debugmode
+#	ifdef terminal
 	RS_INIT_600
 	SBUF=0x55;// 'U' senden
+#	endif
 #else
 #	ifdef terminal
 	RS_INIT_115200
@@ -164,6 +172,7 @@ void main(void)
 
 		if (RTCCON>=0x80){
 			delay_timer();	// Realtime clock ueberlauf
+			tl_tick();		// Transportschicht: Verbindungs-/Quittungs-Timeout
 		}
 
 #ifdef zykls
@@ -203,14 +212,13 @@ void main(void)
 
 
 	}// end if(APLIAKTION_RUN...
-	else if (RTCCON>=0x80 && connected)	// Realtime clock ueberlauf
-	{			// wenn connected den timeout für Unicast connect behandeln
-		RTCCON=0x61;// RTC flag löschen
-		if(connected_timeout <= 110)// 11x 520ms --> ca 6 Sekunden
-			{
-			connected_timeout ++;
-			}
-			else send_obj_value(T_DISCONNECT);// wenn timeout dann disconnect, flag und var wird in build_tel() gelöscht
+	else if (RTCCON>=0x80 || !(RTCCON&0x01))	// RTC-Ueberlauf (oder RTC steht): Transportschicht-Timer 65 ms
+	{
+		RTCCON=0x60;
+		RTCH=0x0E;
+		RTCL=0xA0;
+		RTCCON=0x61;
+		tl_tick();
 	}
 
 

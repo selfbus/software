@@ -222,30 +222,18 @@ unsigned char pin_changed(unsigned char pin_no)	// 0: Pegel nicht stabil (Prelle
         	if (tmp) write_send( pinno+objoffset, eis5conversion(ee(n+tmp)& para_value,typ));	//wert senden
          break;
 
-         case 0x06:	// Lichtszenennebenstelle mit Speicherfunktion
-        	 if (st_Flanke==!(ee(para_adr)&0x0C)) {	// betaetigt (Schliesser: steigend, Oeffner: fallend)
-        		 timercnt[pinno]=0x80+(ee(para_adr+1)&0x7F);	// Zeit fuer langen Druck
-        		 timerbase[pinno]=timer_base;
-        		 timer_state=0x24;
-        	 }
-        	 else if (timer_state==0x24) {	// losgelassen: kurz = Szene abrufen, lang = Szene speichern (Bit 7)
-        		 tmp=ee(para_adr+2)&0x7F;
-        		 if (timercnt[pinno]==0x80) tmp|=0x80;	// Zeit fuer langen Druck abgelaufen
-        		 timercnt[pinno]=0;
-        		 timer_state=0;
-        		 write_send(pinno,tmp);
-        	 }
-         break;
-
+         case 0x06:	// Lichtszenennebenstelle mit Speicherfunktion: nur Abruf (Speichern entfernt, Platz)
+        	 typ=1;
          case 0x05:
     	/*******************************************
     	 * Funktion Wertgeber Lichtszenen
     	 *******************************************/
-        	 n=0xD5+(pinno*4);
+        	 n=para_adr;
         	 para_value=ee(n) & 0x0C;
 
 		if (st_Flanke) tmp=(para_value!=0x04)?2:0;
 		else tmp=(para_value>=0x04)?3:0;
+		if (tmp==3 && typ) tmp=2;	// Funktion 6 (Oeffner): Szene steht in 0xD7
 		if (tmp) write_send( pinno,ee(n+tmp)&0x7F );	// Lichtszenennummer senden
 
         break;
@@ -386,7 +374,7 @@ void delay_timer(void)
 		if(timercnt[objno]==0x80) {
 
 #ifndef zykls
-			if ((timer_state & 0x24)==0x20){	// 2. Schaltebene (0x24 = Lichtszene, wartet auf Loslassen)
+			if (timer_state & 0x20){
 
 					schalten(timer_state & 0x01,objno+8);
 					jobj=read_obj_value(objno+8);

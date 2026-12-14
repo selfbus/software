@@ -11,9 +11,9 @@
 # lib_lpc922/fb_lpc922.h (LIB_...) mitkompiliert; die vorgebaute fb_lpc922.lib
 # passt deshalb nicht zu dieser Firmware.
 #
-# Ergebnis: build/in8_<TYPE>.hex. Code darf bis 0x1CBF reichen (sonst Linkerfehler): die
-# userram-Seite 0x1C00 wird im Betrieb nicht beschrieben, die Flash-Seite 0x1CC0-0x1CFF
-# mit trimsave (0x1CFF) bleibt frei.
+# Ergebnis: build/in8_<TYPE>.hex. Code darf bis 0x1CFF reichen (sonst Linkerfehler): die
+# userram-Seite 0x1C00 wird im Betrieb nicht beschrieben, die Kalibrierung (trimsave 0x1CFF)
+# ist ab 3.14 entfernt. Mit Terminal (#define terminal) CODESIZE=0x1CC0 verwenden.
 
 set -e
 cd "$(dirname "$0")"
@@ -44,7 +44,7 @@ for T in $TYPES; do
 		sdcc -c $CF -o "$R" "$S"
 		RELS="$RELS $R"
 	done
-	sdcc $COMMON $OPT --code-size ${CODESIZE:-0x1CC0} -o "$OUT/in8.ihx" $RELS
+	sdcc $COMMON $OPT --code-size ${CODESIZE:-0x1D00} -o "$OUT/in8.ihx" $RELS
 	packihx "$OUT/in8.ihx" > "build/in8_$T.hex" 2>/dev/null || cp "$OUT/in8.ihx" "build/in8_$T.hex"
 	printf "TYPE %-5s %s\n" "$T" "$(grep -E 'ROM/EPROM/FLASH' "$OUT/in8.mem" | tr -s ' ')"
 done

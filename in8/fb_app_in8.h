@@ -16,11 +16,10 @@
 #ifndef FB_APP_IN8
 #define FB_APP_IN8
 
-// Terminal (RS232, Kalibrierung des RC-Oszillators ueber trimsave).
-// Mit SDCC >= 4 passen die Vollvarianten sonst nicht in den Flash.
-#if !defined(SDCC) || SDCC < 400
-#define terminal
-#endif
+// Terminal (RS232, Kalibrierung des RC-Oszillators ueber trimsave): entfernt ab 3.14,
+// der Platz wird fuer die lib (Transportschicht) gebraucht. Bei Bedarf wieder einschalten,
+// dann aber Code-Grenze in build.sh auf 0x1CC0 setzen (trimsave liegt auf 0x1CFF).
+//#define terminal
 //#define debugmode
 #include  "../com/debug.h"
 #ifdef LPC936
@@ -38,7 +37,7 @@
 #define TIMERANZ		0x09	// timeranzahl (17)
 #define PROTTIMER		TIMERANZ-1// PROTTIMER ist stets der letzte timer(0-7user,8prot,Gesmatzahl=9)
 
-#define VERSION 13
+#define VERSION 14
 //#define TYPE    0x02  // define here if not done by build configuration
 
 // Ab 3.13 nur noch Vollvarianten (Wertgeber, Zaehler, Dimmer).
