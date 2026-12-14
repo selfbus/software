@@ -38,8 +38,7 @@
 // Ohne diese Schalter verhaelt sich die lib wie bisher.
 //   LIB_NO_ADC_RESPONSE  ADC_RESPONSE weglassen (spart Code)
 //   LIB_OBJVAL_16BIT     read_obj_value() liefert 16 statt 32 Bit (spart Code, Objekte max. 2 Byte)
-//   LIB_NO_STACK_AUTO    fuer Bau OHNE --stack-auto: vom Interrupt mitbenutzte Funktionen reentrant,
-//                        grosse Puffer ins idata
+//   LIB_NO_STACK_AUTO    fuer Bau OHNE --stack-auto: vom Interrupt mitbenutzte Funktionen reentrant
 //   LIB_SENDGA_TABLE     Sende-GA je Objekt ueber die Assoziationstabelle suchen (erste Zuordnung)
 //                        statt nur Eintrag Nummer objno zu pruefen (32 Byte idata)
 #ifdef LIB_OBJVAL_16BIT
@@ -49,11 +48,10 @@ typedef unsigned long objval_t;
 #endif
 #ifdef LIB_NO_STACK_AUTO
 # define LIB_REENTRANT __reentrant
-# define LIB_IDATA __idata
 #else
 # define LIB_REENTRANT
-# define LIB_IDATA
 #endif
+#define LIB_IDATA       // Puffer im direkt adressierbaren RAM (kuerzerer Code)
 
 // Damit die Eclipse Code Analyse nicht so viele Warnungen anzeigt:
 #ifndef SDCC
@@ -78,7 +76,8 @@ typedef unsigned long objval_t;
 #define READ_MEMORY_RESPONSE        132
 #define T_DISCONNECT                133
 #define READ_ADC_RESPONSE           134
-#define NCD_ACK_OWN                 135
+#define NCD_NAK                     135     // T_NAK mit Paketnummer vom Sender
+#define T_DISCONNECT_OTHER          136     // T_Disconnect an disc_h/disc_l (fremder Verbindungswunsch)
 
 // TPDU Befehlsgruppen
 #define GROUP_PDU                   0x00
@@ -89,7 +88,8 @@ typedef unsigned long objval_t;
 #define DATA_PDU_MISC_OPERATIONS    0x43
 #define CONNECT_PDU                 0x80
 #define DISCONNECT_PDU              0x81
-#define NACK_PDU                    0x83
+#define ACK_PDU                     0xC2    // T_ACK
+#define NACK_PDU                    0xC3    // T_NAK
 
 // APDU Befehle
 #define SET_PHYSADDR_REQUEST        0XC0
@@ -174,6 +174,7 @@ extern __bit ack, nack, tel_arrived, tel_sent, wait_for_ack;
 extern __bit send_ack, send_nack;
 extern unsigned char tx_nextwrite, tx_nextsend, status60;
 extern unsigned char connected_timeout;
+extern __bit wait_tack;
 
 #ifdef LPC936
     #define USERRAM_ADDR 0x3800
@@ -204,6 +205,8 @@ void restart_hw(void);
 #ifdef LIB_SENDGA_TABLE
 void init_send_gapos(void);  // Sende-GA Tabelle aus Assoziationstabelle aufbauen
 #endif
+void tl_tick(void);         // Transportschicht-Timer, alle 65 ms aufrufen (Verbindungs- und Quittungs-Timeout)
+void tl_disconnect(void);   // Verbindung abbauen (T_Disconnect senden)
 void process_tel(void);     // Interrupt von Timer 1, 370us keine Busaktivitaet seit letztem Byte,
                             // d.h. Telegramm wurde komplett uebertragen
 //void write_memory(void);  // write_memory_request - empfangene Daten in Speicher schreiben
