@@ -620,6 +620,7 @@ void process_tel(void)
                             {
                                 ab=telegramm[7]&0x0F;       // Anzahl Bytes
                                 if ((unsigned char)(ab+3) > (telegramm[5]&0x0F)) ab=0;  // mehr Bytes angegeben als im Telegramm: nichts schreiben
+                                if (telegramm[8]>1) ab=0;  // nur 0x00xx (status60) und 0x01xx (EEPROM), sonst wuerde WRITE_BYTE in die Seite 0x1Cxx (Code) schreiben
 
                                 while(fb_state!=0);         // warten falls noch gesendet wird
 
