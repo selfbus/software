@@ -10,7 +10,9 @@ mehr zu dieser Firmware.
 ./build.sh 0x0E 0x11  # nur bestimmte Typen
 ```
 
-Ergebnis: `build/in8_<TYPE>.hex`. Der Linker bricht ab, wenn der Code über 0x1C00 hinausgeht.
+Ergebnis: `build/in8_<TYPE>.hex`. Der Code darf bis 0x1CBF reichen, sonst bricht der Linker ab.
+Die userram-Seite ab 0x1C00 wird im Betrieb nicht beschrieben (die lib schreibt nur 0x00xx und
+0x01xx), die Seite 0x1CC0–0x1CFF mit dem Kalibrierwert bleibt frei.
 
 ## Compiler
 
@@ -35,14 +37,14 @@ nach der eingestellten Verzögerung. In der ETS steht dabei weiterhin „zyklisc
 
 | TYPE | Hardware  | Schalten           | Release-Datei            | Größe  |
 | ---- | --------- | ------------------ | ------------------------ | ------ |
-| 0x0E | 4TE       | zyklisch senden    | `in8_4wzdyE-3.13.hex`      | 7041 B |
-| 0x0F | 2TE       | zyklisch senden    | `in8_2wzdyF-3.13.hex`      | 7101 B |
-| 0x10 | 4TE (in4) | zyklisch senden    | `in8_4_4io_wzdy10-3.13.hex` | 7041 B |
-| 0x11 | 4TE       | 2. Schaltebene     | `in8_4wzd_11-3.13.hex`     | 6990 B |
-| 0x12 | 2TE       | 2. Schaltebene     | `in8_2wzd_12-3.13.hex`     | 7058 B |
-| 0x13 | 4TE (in4) | 2. Schaltebene     | `in8_4_4io_wzd_13-3.13.hex` | 6990 B |
+| 0x0E | 4TE       | zyklisch senden    | `in8_4wzdyE-3.13.hex`      | 7299 B |
+| 0x0F | 2TE       | zyklisch senden    | `in8_2wzdyF-3.13.hex`      | 7359 B |
+| 0x10 | 4TE (in4) | zyklisch senden    | `in8_4_4io_wzdy10-3.13.hex` | 7299 B |
+| 0x11 | 4TE       | 2. Schaltebene     | `in8_4wzd_11-3.13.hex`     | 7253 B |
+| 0x12 | 2TE       | 2. Schaltebene     | `in8_2wzd_12-3.13.hex`     | 7321 B |
+| 0x13 | 4TE (in4) | 2. Schaltebene     | `in8_4_4io_wzd_13-3.13.hex` | 7253 B |
 
-Größen mit SDCC 3.1.0, verfügbar sind 7168 B. Die bisherigen Teilvarianten 1–0x0D
+Größen mit SDCC 3.1.0, verfügbar sind 7360 B. Die bisherigen Teilvarianten 1–0x0D
 gibt es ab 3.13 nicht mehr, sie liegen in den älteren Release-Ordnern.
 
 ## Schalter der lib_lpc922
@@ -68,5 +70,18 @@ die lib wie bisher, andere Geräte sind also nicht betroffen.
 - Zählerwerte werden mit gesperrten Interrupts geschrieben, damit nie ein halb geschriebener Wert gesendet wird.
   Der Schaltzähler zählt nur an Eingang 1 und 2.
 - lib: Sende-GA über die Assoziationstabelle; ein Memory-Write mit falscher Längenangabe wird ignoriert.
+- Abgleich mit der Jung-Applikation 2118:
+  - Schalten, Ende der Sperrung: Parameter aus 0xD8 statt aus „Zyklisch senden“ (0xD5);
+    Beginn und Ende der Sperrung senden auf x.1 und x.2.
+  - Jalousie: AUF/AB beim Sperren nicht mehr vertauscht; Busspannungswiederkehr sendet auf
+    das Langzeitobjekt; „keine Funktion“ sendet nichts mehr.
+  - Dimmen: „Telegrammwiederholung = NEIN“ wird beachtet.
+  - Zyklisch senden: Faktor bis 127 und Basis bis 1,2 h (bisher 63 und 17 s).
+  - Jalousie-Zeiten: Basis bis 34 s.
+  - Temperaturwertgeber bis 40 °C (bisher abgeschnitten bei 31).
+  - Wertgeber: nur „Wert bei fallender Flanke senden“ sendet den richtigen Wert.
+  - Schaltzähler: „kein Telegramm“ bei maximalem Zählerstand wird beachtet.
+  - Neu: Lichtszenennebenstelle mit Speicherfunktion (kurz = abrufen, lang = beim Loslassen speichern).
+- lib: Memory-Write nur noch auf 0x00xx und 0x01xx (sonst Schreiben in die Code-Seite 0x1Cxx).
 - Codegröße: Bau ohne `--stack-auto`, Hilfsfunktionen für EEPROM-Zugriffe, 16-Bit-Objektwerte.
 - Terminal (RS232/Kalibrierung) bleibt aktiv, außer bei SDCC ≥ 4 in den Vollvarianten.

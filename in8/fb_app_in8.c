@@ -77,7 +77,7 @@ unsigned char pin_changed(unsigned char pin_no)	// 0: Pegel nicht stabil (Prelle
 
 	if (debounce(pinno))			// Entprellzeit abwarten und prüfen
   {
-	timer_base=get_base(0xF6,pinno)&0x07  ;
+	timer_base=get_base(0xF6,pinno);
 	tmp=bitmask_1[pinno];
 	st_Flanke=(p0h & tmp) && !(portbuffer & tmp);
 	timer_state=timerstate[pinno];
@@ -174,6 +174,7 @@ unsigned char pin_changed(unsigned char pin_no)	// 0: Pegel nicht stabil (Prelle
         	 ****************************/
         	n=0xD8+(pinno*4);
 			tmp=ee(n)&0x30;//Jalofunktion holen: 0x10 auf, 0x20 ab, 0x30 UM
+			if (!tmp) break;	// keine Funktion
 			if (tmp==0x30) jobj=read_obj_value(pinno+8)^0x01;//neues Jaloobj invers zum langzeit
 			else if (tmp) jobj=(tmp==0x20);
 			if (st_Flanke){// Taster gedrueckt -> schauen wie lange gehalten
@@ -210,15 +211,30 @@ unsigned char pin_changed(unsigned char pin_no)	// 0: Pegel nicht stabil (Prelle
          	//para_value=para_value |0x1F; <--wird in Helligkeitswertgeber eh nochmal erledigt!
          	typ=typ|0x02;//kein objoffset zugewiesen,d.h. 8,da mit 8 initialisiert
         case 0x08:// Helligkeitswertgeber,
-        	para_value=para_value |0x1F;
+        	para_value=para_value |0x3F;	// Temperatur 0..40, Helligkeit 0..30
         	typ=typ|0x04;//kein objoffset zugewiesen,d.h. 8,da mit 8 initialisiert
         	n=0xD5+(pinno*4);
         	tmp=0;//in tmp steigend fallend reaktion
         	if (ee(n)&0x04) tmp=1;
         	if (ee(n+1)&0x80) tmp|=2;
         	if (st_Flanke) tmp=(tmp&0x01)?2:0;	// gedrueckt: Wert n+2 falls steigend aktiv
-        	else if (tmp<0x02) tmp=0;		// losgelassen: Wert n+2 bzw. n+3 falls fallend aktiv
+        	else tmp=(tmp&0x02)?3:0;		// losgelassen: Wert n+3 falls fallend aktiv
         	if (tmp) write_send( pinno+objoffset, eis5conversion(ee(n+tmp)& para_value,typ));	//wert senden
+         break;
+
+         case 0x06:	// Lichtszenennebenstelle mit Speicherfunktion
+        	 if (st_Flanke==!(ee(para_adr)&0x0C)) {	// betaetigt (Schliesser: steigend, Oeffner: fallend)
+        		 timercnt[pinno]=0x80+(ee(para_adr+1)&0x7F);	// Zeit fuer langen Druck
+        		 timerbase[pinno]=timer_base;
+        		 timer_state=0x24;
+        	 }
+        	 else if (timer_state==0x24) {	// losgelassen: kurz = Szene abrufen, lang = Szene speichern (Bit 7)
+        		 tmp=ee(para_adr+2)&0x7F;
+        		 if (timercnt[pinno]==0x80) tmp|=0x80;	// Zeit fuer langen Druck abgelaufen
+        		 timercnt[pinno]=0;
+        		 timer_state=0;
+        		 write_send(pinno,tmp);
+        	 }
          break;
 
          case 0x05:
@@ -284,7 +300,7 @@ unsigned char pin_changed(unsigned char pin_no)	// 0: Pegel nicht stabil (Prelle
             			tmp=(n>>6);// parameter für ausgange 1Bit
             			if (tmp==0x03)tmp= (read_obj_value(pinno)^0x01);//UM
                 		if (tmp==0x02)tmp=0;// AUS
-            			write_send(pinno,tmp);// 1Bit objekt senden
+            			if (n&0xC0) write_send(pinno,tmp);// 1Bit objekt senden (0 = kein Telegramm)
             			send_wait(pinno+8);//16Bit objekt senden
                 		schrittzaehler[pinno]=0;// reset schritt
                 		while(TR1);
@@ -370,7 +386,7 @@ void delay_timer(void)
 		if(timercnt[objno]==0x80) {
 
 #ifndef zykls
-			if (timer_state & 0x20){
+			if ((timer_state & 0x24)==0x20){	// 2. Schaltebene (0x24 = Lichtszene, wartet auf Loslassen)
 
 					schalten(timer_state & 0x01,objno+8);
 					jobj=read_obj_value(objno+8);
@@ -393,7 +409,7 @@ void delay_timer(void)
 		    				//d.h. bei minimum nach ETS Faktor=3 T2 ist abgeschaltet->kein stop
 		    				//damit kann Jalousie als schalter mit 2 schaltebenen verwendung finden
 
-		    				timerbase[objno]= (get_base(0xFA,objno)&0x07);
+		    				timerbase[objno]= get_base(0xFA,objno);
 		    				jobj=read_obj_value(objno+8);
 		    				timerstate[objno]= jobj|0x10; // 0x10,0x11 fuer ende T2 (lamellenvestellzeit)
 		    				timercnt[objno]= m + 0x80;
@@ -412,7 +428,8 @@ void delay_timer(void)
 						write_obj_value(objno+8, timer_state);
 						// weiter wie Wiederholung: Telegramm senden, Wiederholtimer setzen
 			case 0x50: // 0x50 Dimmer telegramm wiederholung
-						m=ee(0xD8+(objno*4))&0x7F;	// Faktor Telegrammwiederholung (Bit 7 = Buswiederkehr)
+						m=0;
+						if (ee(0xD5+(objno*4))&0x04) m=ee(0xD8+(objno*4))&0x7F;	// Telegrammwiederholung JA: Faktor (Bit 7 = Buswiederkehr)
 						timercnt[objno] = m ? (m|0x80) : 0;	// Faktor 0: nicht wiederholen (sonst alle 65ms)
 						send_wait(objno+8);
 			break;
@@ -523,30 +540,26 @@ void sperren (unsigned char obj,unsigned char freigabe)
 	if (!freigabe) lp>>=2;
 	lp&=0x0C;
 	switch (get_func(obj)){// Funtion des zugehörigen Eingangs
-	case 0x01:// funktion Schalten sperren
-		sendobj=obj;
-		switch (lp){
-
-			case 0x04:		//EIN
-				objval=1;
-			break;
-			case 0x08:		//AUS
-				objval=0;
-			break;
-			case 0x0C:	//UM
-				if (freigabe){ //ende sperre-> aktueller Zustand
-				objval= (portbuffer>>obj)& 0x01;
-				}
-				else{
-    			objval=read_obj_value(obj)^0x01;//Tele invers senden
-				}
-			break;
-			default:
-			sendobj=255;
+	case 0x01:// funktion Schalten sperren: Schaltobjekt x.1 und x.2
+		if (freigabe) lp=(ee(0xD8+(obj*4))<<2)&0x0C;	// Ende der Sperrung: 0xD8 Bit 1-0
+		for (sendobj=obj;sendobj<16;sendobj+=8) {
+			switch (lp){
+				case 0x04:		//EIN
+					objval=1;
+				break;
+				case 0x08:		//AUS
+					objval=0;
+				break;
+				case 0x0C:	//Beginn: UM, Ende: aktuellen Eingangszustand senden
+					if (freigabe) objval= (portbuffer>>obj)& 0x01;
+					else objval=read_obj_value(sendobj)^0x01;
+				break;
+				default:
+					return;
+			}
+			write_send(sendobj,objval);
 		}
-
-		//if (sending) write_send(obj,objval);
-	break;
+		return;
 	case 0x02:// funktion Dimmer-sperren
 #ifdef dimmer
 		objval = read_obj_value(obj);
@@ -576,11 +589,11 @@ void sperren (unsigned char obj,unsigned char freigabe)
 	case 0x03:// Funktion Jalousie - Sperren
 		sendobj=obj+8;
 		switch (lp){
-			case 0x04:		//ab
-				objval=0;
+			case 0x04:		//ab (DPT 1.008: 1=ab)
+				objval=1;
 			break;
 			case 0x08:		//auf
-				objval=1;
+				objval=0;
 			break;
 			case 0x0c:	//UM
     			objval=read_obj_value(obj+8)^0x01;//neues Jaloobj invers zum langzeit
@@ -670,8 +683,9 @@ void bus_return(void){
 			//break;
 	  		}
 		if (senden){
-			write_obj_value(n,objval);// eis1, kein selftele, speichern ja
-			send_wait(n);
+			senden=n;
+			if (get_func(n)==0x03) senden+=8;	// Jalousie: AUF/AB ueber das Langzeitobjekt
+			write_send(senden,objval);
 		}
 		if((ee(0xD5+(n*4))& 0x03)==2){ //bei invertierter Sperre Sperrobjekt setzen.
 			Sperre |= bitmask_1[n];

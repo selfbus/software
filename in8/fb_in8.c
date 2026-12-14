@@ -30,6 +30,8 @@
 //                      Bau ohne --stack-auto (build.sh), Bugfixes: Entprellung, Torzeit Zaehler 2,
 //                      Dimm-Wiederholung Faktor 0, Telegrammverlust bei vollem Sendepuffer,
 //                      Zaehlerwerte atomar, Sende-GA ueber Assoziationstabelle (lib)
+//                      Abgleich mit Jung-Applikation 2118 (Sperre, Jalousie, zyklisch, Dimm-Wiederholung,
+//                      Wertgeber, Schaltzaehler), Lichtszene mit Speicherfunktion
 
 
 #include "fb_app_in8.h"
@@ -172,8 +174,8 @@ void main(void)
 	    		if (tmp==0x0C || (tmp && ((tmp==0x04)==(objstate!=0)))){//bei zykl senden aktiviert
 					n=timercnt[objno];
 					if ((n & 0x7F) ==0){ 		//    wenn aus oder abgelaufen
-						timercnt[objno] = (ee(0xD6+(objno*4))& 0x3F)+ 0x80 ;//0xD6 Faktor Zyklisch senden x.1 + x.2 )+ einschalten
-						timerbase[objno]=get_base(0xF6,objno)&0x07;	//Basis zyklisch senden
+						timercnt[objno] = (ee(0xD6+(objno*4))& 0x7F)+ 0x80 ;//0xD6 Faktor Zyklisch senden x.1 + x.2 )+ einschalten
+						timerbase[objno]=get_base(0xF6,objno);	//Basis zyklisch senden (bis 15 = 1,2h)
 						if (n & 0x80){// wenn timer ein war
 							if(!(blocked & bitmask_1[objno]))
 							{
